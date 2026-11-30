@@ -60,6 +60,7 @@ export interface VoiceParseResult {
   priceInr?: number;
   measurementUpdates: Partial<Record<MeasurementKey, number>>;
   changedKeys: MeasurementKey[];
+  standaloneNumber?: number | null;
   action?: 'undo' | 'take_photo' | 'confirm';
   unrecognizedText?: string;
 }

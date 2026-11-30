@@ -28,7 +28,7 @@ export const MEASUREMENT_FIELDS: MeasurementMeta[] = [
   {
     key: 'sleeve',
     label: 'Sleeve',
-    hindiLabel: 'Asteen',
+    hindiLabel: 'Asteen / Baju',
     unit: 'in',
     minExpected: 2,
     maxExpected: 34,
@@ -37,7 +37,7 @@ export const MEASUREMENT_FIELDS: MeasurementMeta[] = [
   {
     key: 'chest',
     label: 'Chest / Bust',
-    hindiLabel: 'Seena',
+    hindiLabel: 'Seena / Chhati',
     unit: 'in',
     minExpected: 20,
     maxExpected: 65,
@@ -66,9 +66,9 @@ export const MEASUREMENT_FIELDS: MeasurementMeta[] = [
     label: 'Neck Size',
     hindiLabel: 'Gala',
     unit: 'in',
-    minExpected: 10,
+    minExpected: 4,
     maxExpected: 24,
-    hardMax: 30,
+    hardMax: 28,
   },
   {
     key: 'armhole',
@@ -125,10 +125,83 @@ const TENS: Record<string, number> = {
   ninety: 90,
 };
 
+const HINDI_NUMBERS: Record<string, number> = {
+  ek: 1,
+  do: 2,
+  teen: 3,
+  char: 4,
+  chaar: 4,
+  paanch: 5,
+  panch: 5,
+  chhe: 6,
+  che: 6,
+  chhah: 6,
+  saat: 7,
+  sat: 7,
+  aath: 8,
+  ath: 8,
+  nau: 9,
+  no: 9,
+  das: 10,
+  gyarah: 11,
+  barah: 12,
+  terah: 13,
+  chaudah: 14,
+  pandrah: 15,
+  solah: 16,
+  satrah: 17,
+  atharah: 18,
+  unnis: 19,
+  bees: 20,
+  bis: 20,
+  ikkees: 21,
+  ikkis: 21,
+  baais: 22,
+  bais: 22,
+  baees: 22,
+  teis: 23,
+  teees: 23,
+  chaubis: 24,
+  pachis: 25,
+  pachchis: 25,
+  chhabbis: 26,
+  sattais: 27,
+  atthais: 28,
+  untis: 29,
+  tees: 30,
+  ikattis: 31,
+  battis: 32,
+  taintis: 33,
+  chautis: 34,
+  paintis: 35,
+  chhattis: 36,
+  chhatis: 36,
+  saintis: 37,
+  adtis: 38,
+  untalis: 39,
+  chalis: 40,
+  chaalis: 40,
+  iktalis: 41,
+  bayalis: 42,
+  bayaalis: 42,
+  taintalis: 43,
+  chauwalis: 44,
+  paintalis: 45,
+  chhiyalis: 46,
+  saintalis: 47,
+  adtalis: 48,
+  unchas: 49,
+  pachas: 50,
+};
+
 /**
- * Converts spoken English number phrases including fractions into a decimal number.
+ * Converts spoken English & Hindi number phrases including fractions into a decimal number.
  * Examples:
  * - "twenty-two and a half" -> 22.5
+ * - "sadhe saat" -> 7.5
+ * - "sadhe baais" -> 22.5
+ * - "sava saat" -> 7.25
+ * - "paune aath" -> 7.75
  * - "fifteen and a quarter" -> 15.25
  * - "forty one three quarters" -> 41.75
  * - "four hundred twenty" -> 420
@@ -146,7 +219,24 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
 
   let fraction = 0;
 
-  if (/\b(and\s+)?three\s+quarters?\b/.test(text) || /\b3\/4\b/.test(text)) {
+  // Hindi fraction prefixes: sadhe / saadhe (+0.5), sava / sawa (+0.25), paune (-0.25), dhai (2.5), dedh (1.5)
+  if (/^\s*(?:dedh|derh)\b/.test(text)) {
+    return 1.5;
+  }
+  if (/^\s*(?:dhai|dhaai)\b/.test(text)) {
+    return 2.5;
+  }
+
+  if (/\b(?:sadhe|saadhe|sade|saade)\b/.test(text)) {
+    fraction = 0.5;
+    text = text.replace(/\b(?:sadhe|saadhe|sade|saade)\b/g, '').trim();
+  } else if (/\b(?:sava|sawa)\b/.test(text)) {
+    fraction = 0.25;
+    text = text.replace(/\b(?:sava|sawa)\b/g, '').trim();
+  } else if (/\b(?:paune|pone)\b/.test(text)) {
+    fraction = -0.25;
+    text = text.replace(/\b(?:paune|pone)\b/g, '').trim();
+  } else if (/\b(and\s+)?three\s+quarters?\b/.test(text) || /\b3\/4\b/.test(text)) {
     fraction = 0.75;
     text = text.replace(/\b(and\s+)?three\s+quarters?\b/g, '').replace(/\b3\/4\b/g, '').trim();
   } else if (/\b(and\s+)?(a\s+)?half\b/.test(text) || /\b1\/2\b/.test(text)) {
@@ -163,7 +253,7 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
     return Number((parseFloat(numericMatch[0]) + fraction).toFixed(2));
   }
 
-  // Handle spoken word numbers like "twenty two" or "four hundred twenty"
+  // Handle spoken word numbers like "twenty two", "four hundred twenty", "saat", "baais"
   const tokens = text.split(/\s+/).filter((t) => t && t !== 'and');
   if (tokens.length === 0) {
     return fraction > 0 ? fraction : null;
@@ -177,6 +267,9 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
     if (/^\d+(?:\.\d+)?$/.test(token)) {
       current += parseFloat(token);
       matchedAny = true;
+    } else if (token in HINDI_NUMBERS) {
+      current += HINDI_NUMBERS[token];
+      matchedAny = true;
     } else if (token in ONES) {
       current += ONES[token];
       matchedAny = true;
@@ -187,10 +280,8 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
       current = (current === 0 ? 1 : current) * 100;
       matchedAny = true;
     } else if (token === 'point') {
-      // Stop word-accumulation if decimal point spoken; handled separately if needed
       break;
     } else {
-      // Non-number token encountered; if we already parsed a number, stop
       if (matchedAny) break;
       return null;
     }
@@ -251,16 +342,43 @@ const FABRIC_WORDS = [
   'chiffon',
 ];
 
-const MEASUREMENT_ALIASES: Array<{ key: MeasurementKey; aliases: string[] }> = [
-  { key: 'length', aliases: ['length', 'lambai', 'kurta length', 'suit length'] },
-  { key: 'shoulder', aliases: ['shoulder', 'shoulders', 'teera', 'tira'] },
-  { key: 'sleeve', aliases: ['sleeve', 'sleeves', 'asteen', 'baju'] },
-  { key: 'chest', aliases: ['chest', 'bust', 'seena'] },
-  { key: 'waist', aliases: ['waist', 'kamar'] },
-  { key: 'hip', aliases: ['hip', 'hips', 'seat'] },
-  { key: 'armhole', aliases: ['armhole', 'arm hole', 'modha'] },
-  { key: 'bottom', aliases: ['bottom', 'mohri', 'pancha', 'hem'] },
-  { key: 'neck', aliases: ['neck', 'gala'] },
+export const MEASUREMENT_ALIASES: Array<{ key: MeasurementKey; aliases: string[] }> = [
+  {
+    key: 'length',
+    aliases: ['length', 'lambai', 'lamba', 'lambi', 'kurta length', 'suit length'],
+  },
+  {
+    key: 'shoulder',
+    aliases: ['shoulder', 'shoulders', 'teera', 'tira', 'tera'],
+  },
+  {
+    key: 'sleeve',
+    aliases: ['sleeve', 'sleeves', 'asteen', 'astin', 'austin', 'baju', 'baaju', 'bazu'],
+  },
+  {
+    key: 'chest',
+    aliases: ['chest', 'bust', 'seena', 'sina', 'cena', 'sheena', 'chhati', 'chati'],
+  },
+  {
+    key: 'waist',
+    aliases: ['waist', 'kamar', 'kamal', 'comer'],
+  },
+  {
+    key: 'hip',
+    aliases: ['hip', 'hips', 'seat'],
+  },
+  {
+    key: 'armhole',
+    aliases: ['armhole', 'arm hole', 'modha', 'muddha', 'mudda'],
+  },
+  {
+    key: 'bottom',
+    aliases: ['bottom', 'mohri', 'pancha', 'hem'],
+  },
+  {
+    key: 'neck',
+    aliases: ['neck', 'gala', 'galla', 'gola'],
+  },
 ];
 
 function titleCase(str: string): string {
@@ -270,6 +388,8 @@ function titleCase(str: string): string {
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
     .join(' ');
 }
+
+const HINDI_WORD_PATTERN = Object.keys(HINDI_NUMBERS).join('|');
 
 /**
  * Parses a natural spoken utterance or voice command into structured order fields & actions.
@@ -302,9 +422,8 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
   }
 
   // 2. Customer Name extraction
-  // Matches e.g. "Customer X", "Customer Priya Verma", "for Meena Devi", "name Sunita"
   const customerMatch = cleaned.match(
-    /\b(?:customer|client|name)\s+([a-zA-Z0-9.\s]{1,32}?)(?=,|\band\b|\b(?:cotton|silk|linen|festive|salwar|kurta|kurti|blouse|suit|anarkali|lehenga|length|shoulder|sleeve|chest|bust|waist|hip|neck|collar|delivery|deliver|price)\b|$)/i
+    /\b(?:customer|client|name)\s+([a-zA-Z0-9.\s]{1,32}?)(?=,|\band\b|\b(?:cotton|silk|linen|festive|salwar|kurta|kurti|blouse|suit|anarkali|lehenga|length|lambai|lamba|lambi|shoulder|teera|tira|tera|sleeve|asteen|astin|austin|baju|baaju|bazu|chest|bust|seena|sina|cena|sheena|chhati|chati|waist|kamar|kamal|comer|hip|neck|gala|galla|gola|armhole|modha|muddha|mudda|collar|delivery|deliver|price)\b|$)/i
   );
   if (customerMatch && customerMatch[1]) {
     const rawName = customerMatch[1].trim();
@@ -321,14 +440,14 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
     }
   }
 
-  // Also check explicit "Customer <SingleLetterOrName>" prefix if customerMatch stripped "Customer"
-  const explicitCustomerTag = cleaned.match(/\bcustomer\s+([a-zA-Z][a-zA-Z0-9.\s]{0,28}?)(?=,|\b(?:cotton|silk|linen|festive|salwar|kurta|kurti|blouse|suit|anarkali|lehenga|length|shoulder|sleeve|chest|bust|waist|hip|neck|collar|delivery|deliver)\b|$)/i);
+  const explicitCustomerTag = cleaned.match(
+    /\bcustomer\s+([a-zA-Z][a-zA-Z0-9.\s]{0,28}?)(?=,|\b(?:cotton|silk|linen|festive|salwar|kurta|kurti|blouse|suit|anarkali|lehenga|length|lambai|lamba|lambi|shoulder|teera|tira|tera|sleeve|asteen|astin|austin|baju|baaju|bazu|chest|bust|seena|sina|cena|sheena|chhati|chati|waist|kamar|kamal|comer|hip|neck|gala|galla|gola|armhole|modha|muddha|mudda|collar|delivery|deliver)\b|$)/i
+  );
   if (explicitCustomerTag && explicitCustomerTag[1]) {
     const candidate = explicitCustomerTag[1].trim();
     if (candidate.length === 1) {
       result.customerName = `Customer ${candidate.toUpperCase()}`;
     } else if (candidate.length > 1) {
-      // Preserve "Customer X" if single token or user explicitly said "Customer ..."
       result.customerName =
         candidate.split(/\s+/).length === 1 && candidate.length <= 2
           ? `Customer ${candidate.toUpperCase()}`
@@ -361,7 +480,7 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
 
   // 5. Delivery day extraction
   const deliveryMatch = cleaned.match(
-    /\b(?:delivery|deliver(?:\s+on)?|ready\s+by)\s+(?:on\s+|by\s+)?([a-zA-Z0-9\s-]{2,24}?)(?=,|\b(?:length|shoulder|sleeve|chest|bust|waist|hip|neck|collar|price|rupees|rs)\b|$)/i
+    /\b(?:delivery|deliver(?:\s+on)?|ready\s+by)\s+(?:on\s+|by\s+)?([a-zA-Z0-9\s-]{2,24}?)(?=,|\b(?:length|lambai|shoulder|teera|sleeve|asteen|baju|chest|bust|seena|waist|kamar|hip|neck|gala|armhole|modha|collar|price|rupees|rs)\b|$)/i
   );
   if (deliveryMatch && deliveryMatch[1]) {
     result.deliveryDay = titleCase(deliveryMatch[1].trim());
@@ -373,14 +492,16 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
     result.priceInr = parseInt(priceMatch[1], 10);
   }
 
-  // 7. Measurement extractions (supports "length 42", "change sleeve to 23", "sleeve twenty-two and a half")
+  // 7. Measurement extractions (supports English & Hindi words, spoken fractions, and phonetic aliases)
+  const hindiFractionPrefix = '(?:(?:sadhe|saadhe|sade|saade|sava|sawa|paune|pone)\\s+)?';
+  const englishOrHindiWordNum = `(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred|dedh|derh|dhai|dhaai|${HINDI_WORD_PATTERN})`;
   const numberPhraseGroup =
-    '(?:\\d+(?:\\.\\d+)?(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?|(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred)(?:[\\s-]+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred))*)(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?)';
+    `(?:${hindiFractionPrefix}\\d+(?:\\.\\d+)?(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?|${hindiFractionPrefix}(?:${englishOrHindiWordNum}(?:[\\s-]+${englishOrHindiWordNum})*)(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?)`;
 
   for (const { key, aliases } of MEASUREMENT_ALIASES) {
     const aliasGroup = aliases.map((a) => a.replace(/\s+/g, '\\s+')).join('|');
     const regex = new RegExp(
-      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})\\s+(?:to\\s+|is\\s+|as\\s+|at\\s+)?(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|,|$|\\s+))`,
+      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})\\s+(?:to\\s+|is\\s+|as\\s+|at\\s+|ka\\s+|ki\\s+|ke\\s+)?(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|,|$|\\s+))`,
       'i'
     );
 
@@ -394,12 +515,57 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
     }
   }
 
+  // 8. Check if speech was ONLY a standalone number (for active card direct input or soft guidance)
+  const hasAnyNonStandaloneMatch =
+    Boolean(result.customerName) ||
+    Boolean(result.garmentType) ||
+    Boolean(result.fabricNote) ||
+    Boolean(result.neckStyle) ||
+    Boolean(result.deliveryDay) ||
+    result.priceInr !== undefined ||
+    result.changedKeys.length > 0;
+
+  if (!hasAnyNonStandaloneMatch) {
+    const directParsed = parseSpokenNumber(cleaned);
+    if (directParsed !== null && directParsed > 0) {
+      result.standaloneNumber = directParsed;
+    } else {
+      // Also check if a single number appears inside a short stray utterance without field name
+      const embeddedNumber = lower.match(new RegExp(`\\b(${numberPhraseGroup})\\b`, 'i'));
+      if (embeddedNumber && embeddedNumber[1]) {
+        const parsedEmbedded = parseSpokenNumber(embeddedNumber[1]);
+        if (parsedEmbedded !== null && parsedEmbedded > 0) {
+          result.standaloneNumber = parsedEmbedded;
+        }
+      }
+    }
+  }
+
   return result;
 }
 
 /**
- * Checks whether a measurement looks unrealistic (e.g., length 420 instead of 42)
- * and proposes a likely intended value for the tailor to confirm or fix.
+ * Formats a short, eyes-free spoken confirmation for a single measurement field
+ * (e.g., "Chest 32", "Neck 7.5").
+ */
+export function formatShortFieldConfirmation(key: MeasurementKey, value: number): string {
+  const shortLabels: Record<MeasurementKey, string> = {
+    length: 'Length',
+    shoulder: 'Shoulder',
+    sleeve: 'Sleeve',
+    chest: 'Chest',
+    waist: 'Waist',
+    hip: 'Hip',
+    neck: 'Neck',
+    armhole: 'Armhole',
+    bottom: 'Bottom',
+  };
+  return `${shortLabels[key]} ${value}`;
+}
+
+/**
+ * Checks whether a measurement looks unrealistic (e.g., length 420 instead of 42,
+ * or gala 72 misheard for sadhe saat 7.5) and proposes a likely intended value.
  */
 export function checkMeasurementAnomaly(
   key: MeasurementKey,
@@ -407,11 +573,20 @@ export function checkMeasurementAnomaly(
 ): AnomalyWarning | null {
   if (value === undefined || value === null || Number.isNaN(value)) return null;
 
+  // Common Indian speech-to-text mishearing: "gala sadhe saat" -> "gala 72"
+  if (key === 'neck' && value === 72) {
+    return {
+      key: 'neck',
+      enteredValue: 72,
+      suggestedValue: 7.5,
+      question: 'Did you say neck 7.5?',
+    };
+  }
+
   const meta = MEASUREMENT_FIELDS.find((m) => m.key === key);
   if (!meta) return null;
 
   if (value > meta.hardMax) {
-    // Common speech-to-text error: "42" heard as "420" or "15" heard as "150"
     let suggested = value;
     while (suggested > meta.maxExpected && suggested >= 10) {
       suggested = Number((suggested / 10).toFixed(1));

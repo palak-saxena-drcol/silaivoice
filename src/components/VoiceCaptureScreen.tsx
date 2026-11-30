@@ -17,13 +17,19 @@ import {
 import type { MeasurementKey, TailorOrder } from '../types/order';
 import {
   checkMeasurementAnomaly,
+  formatShortFieldConfirmation,
   getAllAnomalies,
   MEASUREMENT_FIELDS,
   parseVoiceInput,
 } from '../utils/voiceParser';
 import { buildSpokenConfirmation } from '../utils/orderFormatting';
 import { SAMPLE_FABRIC_SWATCHES } from '../utils/orderStorage';
-import { playSaveChime, speakCalmly, stopSpeaking } from '../utils/audioFeedback';
+import {
+  playMeasurementChime,
+  playSaveChime,
+  speakCalmly,
+  stopSpeaking,
+} from '../utils/audioFeedback';
 
 interface VoiceCaptureScreenProps {
   initialDraft: TailorOrder;
@@ -73,6 +79,7 @@ export function VoiceCaptureScreen({
   const [history, setHistory] = useState<TailorOrder[]>([]);
   const [flashedKeys, setFlashedKeys] = useState<Record<string, boolean>>({});
   const [editingKey, setEditingKey] = useState<MeasurementKey | null>(null);
+  const [activeCardKey, setActiveCardKey] = useState<MeasurementKey | null>(null);
   const [manualInput, setManualInput] = useState('');
 
   // Speech recognition & live ticker state
@@ -97,10 +104,22 @@ export function VoiceCaptureScreen({
   const pauseTimerRef = useRef<number | null>(null);
   const demoTimersRef = useRef<number[]>([]);
   const draftRef = useRef<TailorOrder>(draft);
+  const activeCardKeyRef = useRef<MeasurementKey | null>(activeCardKey);
 
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
+
+  useEffect(() => {
+    activeCardKeyRef.current = activeCardKey;
+  }, [activeCardKey]);
+
+  // Warm up browser voices so Indian English (en-IN) voice is ready
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
+  }, []);
 
   const clearDemoTimers = useCallback(() => {
     demoTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -190,8 +209,9 @@ export function VoiceCaptureScreen({
   );
 
   const applyUtterance = useCallback(
-    (phrase: string, options?: { scheduleReadback?: boolean }) => {
+    (phrase: string, options?: { scheduleReadback?: boolean; instantConfirm?: boolean }) => {
       const parsed = parseVoiceInput(phrase);
+      const instantConfirm = options?.instantConfirm ?? true;
 
       if (parsed.action === 'undo') {
         handleUndo();
@@ -206,6 +226,50 @@ export function VoiceCaptureScreen({
 
       if (parsed.action === 'confirm') {
         speakOrderSummary(draftRef.current);
+        return;
+      }
+
+      // Direct number input into the currently active/focused measurement card
+      const focusedKey = activeCardKeyRef.current;
+      if (parsed.standaloneNumber !== undefined && parsed.standaloneNumber !== null) {
+        const num = parsed.standaloneNumber;
+        if (focusedKey) {
+          setDraft((prev) => {
+            pushHistory(prev);
+            return {
+              ...prev,
+              measurements: {
+                ...prev.measurements,
+                [focusedKey]: num,
+              },
+              updatedAt: new Date().toISOString(),
+            };
+          });
+          triggerGreenFlash([focusedKey]);
+
+          const anomaly = checkMeasurementAnomaly(focusedKey, num);
+          const confirmPhrase = anomaly
+            ? anomaly.question
+            : formatShortFieldConfirmation(focusedKey, num);
+
+          setLastSpokenSummary(confirmPhrase);
+          setLiveTicker(`Filled ${confirmPhrase}`);
+          if (instantConfirm) {
+            playMeasurementChime();
+            setIsSpeakingBack(true);
+            speakCalmly(confirmPhrase, () => setIsSpeakingBack(false));
+          }
+          return;
+        }
+
+        // Number heard without field name and no card focused
+        const guidance = 'Say field name, like chest 32';
+        setLastSpokenSummary(guidance);
+        setLiveTicker(`Heard ${num} without field name — ${guidance}.`);
+        if (instantConfirm) {
+          setIsSpeakingBack(true);
+          speakCalmly(guidance, () => setIsSpeakingBack(false), { volume: 0.78 });
+        }
         return;
       }
 
@@ -246,6 +310,25 @@ export function VoiceCaptureScreen({
 
       if (parsed.changedKeys.length > 0) {
         triggerGreenFlash(parsed.changedKeys);
+
+        // Eyes-free instant audio confirmation for captured/updated measurements
+        const firstAnomaly = parsed.changedKeys
+          .map((k) => checkMeasurementAnomaly(k, parsed.measurementUpdates[k]))
+          .find((w) => w !== null);
+
+        const shortSpoken = firstAnomaly
+          ? firstAnomaly.question
+          : parsed.changedKeys
+              .map((k) => formatShortFieldConfirmation(k, parsed.measurementUpdates[k]!))
+              .join(', ');
+
+        setLastSpokenSummary(shortSpoken);
+
+        if (instantConfirm) {
+          playMeasurementChime();
+          setIsSpeakingBack(true);
+          speakCalmly(shortSpoken, () => setIsSpeakingBack(false));
+        }
       }
 
       if (options?.scheduleReadback && nextOrderSnapshot) {
@@ -393,7 +476,7 @@ export function VoiceCaptureScreen({
     // Stream step 1 phrase visually
     const t1 = window.setTimeout(() => {
       setLiveTicker(`Heard: "${step1}"`);
-      applyUtterance(step1, { scheduleReadback: false });
+      applyUtterance(step1, { scheduleReadback: false, instantConfirm: false });
     }, 450);
 
     // Pause then run step 2 mid-order edit ("Change sleeve to 23")
@@ -665,9 +748,11 @@ export function VoiceCaptureScreen({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-bold text-[#57564F]">Quick test phrases:</span>
           {[
-            'sleeve twenty-two and a half',
+            'seena 38',
+            'gala sadhe saat',
+            'gala 72',
             'Change sleeve to 23',
-            'length 420',
+            '32',
             'Undo last',
           ].map((phrase) => (
             <button
@@ -678,7 +763,10 @@ export function VoiceCaptureScreen({
                 setIsDemoRunning(false);
                 setDemoStepLabel(null);
                 setLiveTicker(`Heard: "${phrase}"`);
-                applyUtterance(phrase, { scheduleReadback: phrase !== 'length 420' && phrase !== 'Undo last' });
+                applyUtterance(phrase, {
+                  scheduleReadback: phrase !== 'gala 72' && phrase !== 'Undo last' && phrase !== '32',
+                  instantConfirm: true,
+                });
               }}
               className="min-h-[36px] px-3 py-1 rounded-lg bg-[#FAFAF7] hover:bg-[#EDEAE0] border border-[#CFCBC0] text-[#141413] font-semibold transition-colors"
             >
@@ -887,13 +975,27 @@ export function VoiceCaptureScreen({
 
       {/* High-Contrast Measurement Cards Grid (>= 18px Measurement Numbers) */}
       <section aria-label="Measurements grid" className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-extrabold text-[#141413]">
             Measurements (Inches)
           </h2>
-          <span className="text-xs sm:text-sm font-semibold text-[#57564F]">
-            Tap + / - or tap any value to adjust
-          </span>
+          <div className="flex items-center gap-3">
+            {activeCardKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveCardKey(null);
+                  setEditingKey(null);
+                }}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
+              >
+                Active card: {MEASUREMENT_FIELDS.find((f) => f.key === activeCardKey)?.label} · Clear
+              </button>
+            )}
+            <span className="text-xs sm:text-sm font-semibold text-[#57564F]">
+              Tap any card to speak just a number (e.g. “32”)
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -902,12 +1004,15 @@ export function VoiceCaptureScreen({
             const anomaly = checkMeasurementAnomaly(field.key, val);
             const isFlashed = Boolean(flashedKeys[field.key]);
             const isEditing = editingKey === field.key;
+            const isActiveCard = activeCardKey === field.key;
 
             let cardClasses = 'bg-white border-[#E2E0D8]';
             if (anomaly) {
               cardClasses = 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/40';
             } else if (isFlashed) {
               cardClasses = 'bg-emerald-50 border-emerald-600 ring-2 ring-emerald-500/40';
+            } else if (isActiveCard) {
+              cardClasses = 'bg-indigo-50/40 border-[#1D4ED8] ring-2 ring-[#1D4ED8]/25';
             }
 
             return (
@@ -926,12 +1031,17 @@ export function VoiceCaptureScreen({
                         ({field.hindiLabel})
                       </span>
                     </div>
-                    {isFlashed && !anomaly && (
+                    {isFlashed && !anomaly ? (
                       <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800 mt-0.5">
                         <Check className="w-3.5 h-3.5" aria-hidden="true" />
                         Updated
                       </span>
-                    )}
+                    ) : isActiveCard ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] mt-0.5">
+                        <Mic className="w-3 h-3" aria-hidden="true" />
+                        Listening for number
+                      </span>
+                    ) : null}
                   </div>
 
                   {/* Quick Stepper Controls */}
@@ -978,13 +1088,19 @@ export function VoiceCaptureScreen({
                         }}
                         onBlur={() => setEditingKey(null)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') setEditingKey(null);
+                          if (e.key === 'Enter' || e.key === 'Escape') {
+                            setEditingKey(null);
+                            setActiveCardKey(null);
+                          }
                         }}
                         className="w-28 min-h-[44px] px-3 py-1.5 rounded-xl border-2 border-[#1D4ED8] bg-white text-[22px] font-mono font-bold tabular-nums text-[#141413]"
                       />
                       <button
                         type="button"
-                        onClick={() => setEditingKey(null)}
+                        onClick={() => {
+                          setEditingKey(null);
+                          setActiveCardKey(null);
+                        }}
                         className="min-h-[44px] px-3 rounded-xl bg-[#141413] text-white text-xs font-bold"
                       >
                         Done
@@ -993,7 +1109,10 @@ export function VoiceCaptureScreen({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => setEditingKey(field.key)}
+                      onClick={() => {
+                        setEditingKey(field.key);
+                        setActiveCardKey(field.key);
+                      }}
                       aria-label={`Edit ${field.label}: ${val !== undefined ? `${val} inches` : 'not set'}`}
                       className="w-full text-left min-h-[44px] flex items-baseline gap-1.5 rounded-xl px-1 hover:bg-black/5 transition-colors"
                     >

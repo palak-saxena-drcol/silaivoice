@@ -39,10 +39,68 @@ export function playSaveChime(): void {
 }
 
 /**
- * Calmly reads back the order summary via the browser's speechSynthesis API.
- * Selects an Indian English voice if available, falling back to default.
+ * Plays a subtle single soft acknowledgement tone whenever a measurement
+ * is captured or updated by voice so tailors know it saved without looking.
  */
-export function speakCalmly(text: string, onEnd?: () => void): boolean {
+export function playMeasurementChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(698.46, now); // F5 crisp gentle ping
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.24);
+
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 500);
+  } catch {
+    // No-op in headless or restricted browsers
+  }
+}
+
+function selectIndianVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | undefined {
+  const enInVoices = voices.filter((v) => {
+    const lang = v.lang.toLowerCase().replace('_', '-');
+    const name = v.name.toLowerCase();
+    return lang === 'en-in' || lang.startsWith('en-in') || name.includes('india');
+  });
+
+  if (enInVoices.length > 0) {
+    return (
+      enInVoices.find((v) => /google|natural|neerja|heera|rishi|veena/i.test(v.name)) ||
+      enInVoices[0]
+    );
+  }
+
+  return voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+}
+
+/**
+ * Calmly reads back text via the browser's speechSynthesis API,
+ * preferring a clear Indian English (en-IN) voice.
+ */
+export function speakCalmly(
+  text: string,
+  onEnd?: () => void,
+  options?: { rate?: number; volume?: number }
+): boolean {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       onEnd?.();
@@ -53,9 +111,7 @@ export function speakCalmly(text: string, onEnd?: () => void): boolean {
     const utterance = new SpeechSynthesisUtterance(text);
 
     const voices = window.speechSynthesis.getVoices();
-    const preferred =
-      voices.find((v) => v.lang.toLowerCase().includes('en-in')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+    const preferred = selectIndianVoice(voices);
 
     if (preferred) {
       utterance.voice = preferred;
@@ -64,8 +120,9 @@ export function speakCalmly(text: string, onEnd?: () => void): boolean {
       utterance.lang = 'en-IN';
     }
 
-    utterance.rate = 0.94;
+    utterance.rate = options?.rate ?? 0.96;
     utterance.pitch = 1.0;
+    utterance.volume = options?.volume ?? 1.0;
 
     if (onEnd) {
       utterance.onend = onEnd;
