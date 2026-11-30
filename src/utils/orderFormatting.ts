@@ -1,17 +1,54 @@
-import type { TailorOrder } from '../types/order';
-import { MEASUREMENT_FIELDS } from './voiceParser';
+import type { TailorOrder, VoiceLanguage } from '../types/order';
+import { HINDI_SPOKEN_LABELS, MEASUREMENT_FIELDS } from './voiceParser';
 
 /**
  * Builds the calm spoken confirmation sentence read aloud via speechSynthesis
  * after a 2-second speech pause or when clicking Confirm.
  */
-export function buildSpokenConfirmation(order: TailorOrder): string {
+export function buildSpokenConfirmation(
+  order: TailorOrder,
+  lang: VoiceLanguage = 'en'
+): string {
+  const keyOrder = [
+    'length',
+    'shoulder',
+    'sleeve',
+    'chest',
+    'waist',
+    'hip',
+    'neck',
+    'armhole',
+    'bottom',
+  ] as const;
+
+  if (lang === 'hi') {
+    const garment = order.garmentType || 'ऑर्डर';
+    const customer = order.customerName || 'ग्राहक';
+    const parts: string[] = [`${customer} के लिए ${garment} नोट किया`];
+
+    for (const key of keyOrder) {
+      const val = order.measurements[key];
+      if (val !== undefined) {
+        parts.push(`${HINDI_SPOKEN_LABELS[key]} ${val}`);
+      }
+    }
+
+    if (order.neckStyle) {
+      parts.push(order.neckStyle);
+    }
+
+    if (order.deliveryDay) {
+      parts.push(`डिलीवरी ${order.deliveryDay}`);
+    }
+
+    return `${parts.join(', ')}.`;
+  }
+
   const garment = (order.garmentType || 'order').toLowerCase();
   const customer = order.customerName || 'customer';
 
   const parts: string[] = [`Logged ${garment} for ${customer}`];
 
-  const keyOrder = ['length', 'shoulder', 'sleeve', 'chest', 'waist', 'hip', 'neck', 'armhole', 'bottom'] as const;
   for (const key of keyOrder) {
     const val = order.measurements[key];
     if (val !== undefined) {

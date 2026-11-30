@@ -75,7 +75,28 @@ export function playMeasurementChime(): void {
   }
 }
 
-function selectIndianVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | undefined {
+function selectVoiceForLanguage(
+  voices: SpeechSynthesisVoice[],
+  targetLang: 'hi-IN' | 'en-IN'
+): SpeechSynthesisVoice | undefined {
+  if (targetLang === 'hi-IN') {
+    const hiVoices = voices.filter((v) => {
+      const lang = v.lang.toLowerCase().replace('_', '-');
+      const name = v.name.toLowerCase();
+      return lang === 'hi-in' || lang.startsWith('hi') || name.includes('hindi');
+    });
+
+    if (hiVoices.length > 0) {
+      return (
+        hiVoices.find((v) =>
+          /google|natural|swara|madhur|lekha|hemant|kalpana/i.test(v.name)
+        ) || hiVoices[0]
+      );
+    }
+
+    return undefined;
+  }
+
   const enInVoices = voices.filter((v) => {
     const lang = v.lang.toLowerCase().replace('_', '-');
     const name = v.name.toLowerCase();
@@ -94,12 +115,12 @@ function selectIndianVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice
 
 /**
  * Calmly reads back text via the browser's speechSynthesis API,
- * preferring a clear Indian English (en-IN) voice.
+ * preferring Hindi (hi-IN) or Indian English (en-IN) voices.
  */
 export function speakCalmly(
   text: string,
   onEnd?: () => void,
-  options?: { rate?: number; volume?: number }
+  options?: { rate?: number; volume?: number; lang?: 'hi-IN' | 'en-IN' }
 ): boolean {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -107,17 +128,18 @@ export function speakCalmly(
       return false;
     }
 
+    const targetLang = options?.lang ?? 'hi-IN';
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
 
     const voices = window.speechSynthesis.getVoices();
-    const preferred = selectIndianVoice(voices);
+    const preferred = selectVoiceForLanguage(voices, targetLang);
 
     if (preferred) {
       utterance.voice = preferred;
       utterance.lang = preferred.lang;
     } else {
-      utterance.lang = 'en-IN';
+      utterance.lang = targetLang;
     }
 
     utterance.rate = options?.rate ?? 0.96;

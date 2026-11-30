@@ -7,6 +7,7 @@ import {
   Mic,
   MicOff,
   Minus,
+  Pause,
   Play,
   Plus,
   Send,
@@ -14,13 +15,15 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { MeasurementKey, TailorOrder } from '../types/order';
+import type { MeasurementKey, TailorOrder, VoiceLanguage } from '../types/order';
 import {
   checkMeasurementAnomaly,
+  formatAnomalyQuestion,
   formatShortFieldConfirmation,
   getAllAnomalies,
   MEASUREMENT_FIELDS,
   parseVoiceInput,
+  shouldAcceptTranscript,
 } from '../utils/voiceParser';
 import { buildSpokenConfirmation } from '../utils/orderFormatting';
 import { SAMPLE_FABRIC_SWATCHES } from '../utils/orderStorage';
@@ -41,6 +44,7 @@ interface VoiceCaptureScreenProps {
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
+  confidence?: number;
 }
 
 interface SpeechRecognitionResultLike {
@@ -63,6 +67,7 @@ interface SpeechRecognitionLike {
   lang: string;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
@@ -84,12 +89,14 @@ export function VoiceCaptureScreen({
 
   // Speech recognition & live ticker state
   const [isListening, setIsListening] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [micStatusNote, setMicStatusNote] = useState<string | null>(null);
   const [liveTicker, setLiveTicker] = useState(
-    'Tap the mic or Try Sample Voice Demo to begin speaking...'
+    'Tap Start Mic Listening or any measurement card to begin speaking...'
   );
   const [lastSpokenSummary, setLastSpokenSummary] = useState<string | null>(null);
   const [isSpeakingBack, setIsSpeakingBack] = useState(false);
+  const [speakLanguage, setSpeakLanguage] = useState<VoiceLanguage>('hi');
 
   // Demo mode animation state
   const [isDemoRunning, setIsDemoRunning] = useState(false);
@@ -100,21 +107,40 @@ export function VoiceCaptureScreen({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
   const isListeningRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const lastWakeTimestampRef = useRef(0);
   const pauseTimerRef = useRef<number | null>(null);
   const demoTimersRef = useRef<number[]>([]);
   const draftRef = useRef<TailorOrder>(draft);
+  const historyRef = useRef<TailorOrder[]>(history);
   const activeCardKeyRef = useRef<MeasurementKey | null>(activeCardKey);
+  const speakLanguageRef = useRef<VoiceLanguage>(speakLanguage);
+  const suppressUnmountStopSpeakingRef = useRef(false);
+  const applyUtteranceRef = useRef<
+    ((phrase: string, options?: { scheduleReadback?: boolean; instantConfirm?: boolean }) => void) | null
+  >(null);
+  const handleVoiceStartMicRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
 
   useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
+
+  useEffect(() => {
     activeCardKeyRef.current = activeCardKey;
   }, [activeCardKey]);
 
-  // Warm up browser voices so Indian English (en-IN) voice is ready
+  useEffect(() => {
+    speakLanguageRef.current = speakLanguage;
+  }, [speakLanguage]);
+
+  // Warm up browser voices so Hindi (hi-IN) and Indian English (en-IN) voices are ready
   useEffect(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.getVoices();
@@ -133,21 +159,47 @@ export function VoiceCaptureScreen({
     }
   }, []);
 
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }, []);
+
+  const stopMediaStream = useCallback(() => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      mediaStreamRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       clearDemoTimers();
       clearPauseTimer();
-      stopSpeaking();
+      clearRestartTimer();
+      stopMediaStream();
+      if (!suppressUnmountStopSpeakingRef.current) {
+        stopSpeaking();
+      }
+      isListeningRef.current = false;
+      isPausedRef.current = false;
       if (recognitionRef.current) {
-        isListeningRef.current = false;
         try {
           recognitionRef.current.stop();
         } catch {
           // Ignore
         }
+        recognitionRef.current = null;
       }
     };
-  }, [clearDemoTimers, clearPauseTimer]);
+  }, [clearDemoTimers, clearPauseTimer, clearRestartTimer, stopMediaStream]);
 
   const triggerGreenFlash = useCallback((keys: MeasurementKey[]) => {
     if (keys.length === 0) return;
@@ -173,26 +225,52 @@ export function VoiceCaptureScreen({
     setHistory((prev) => [...prev.slice(-19), snapshot]);
   }, []);
 
-  const handleUndo = useCallback(() => {
-    setHistory((prev) => {
-      if (prev.length === 0) {
-        setLiveTicker('Nothing to undo.');
-        return prev;
+  const handleUndo = useCallback((options?: { speakFeedback?: boolean }) => {
+    const currentHistory = historyRef.current;
+    const lang = speakLanguageRef.current;
+    const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+
+    if (currentHistory.length === 0) {
+      setLiveTicker('Nothing to undo.');
+      if (options?.speakFeedback) {
+        const emptyMsg = lang === 'hi' ? 'Koi pichla badlav nahi hai' : 'Nothing to undo';
+        setLastSpokenSummary(emptyMsg);
+        setIsSpeakingBack(true);
+        speakCalmly(emptyMsg, () => setIsSpeakingBack(false), { lang: ttsLang });
       }
-      const previous = prev[prev.length - 1];
-      setDraft(previous);
-      setLiveTicker('Undid last change.');
-      return prev.slice(0, -1);
-    });
+      return;
+    }
+
+    const previous = currentHistory[currentHistory.length - 1];
+    const nextHistory = currentHistory.slice(0, -1);
+    historyRef.current = nextHistory;
+    draftRef.current = previous;
+    setHistory(nextHistory);
+    setDraft(previous);
+    setLiveTicker('Undid last change.');
+
+    if (options?.speakFeedback) {
+      playMeasurementChime();
+      const undoMsg = lang === 'hi' ? 'Pichla badlav hata diya' : 'Undid last change';
+      setLastSpokenSummary(undoMsg);
+      setIsSpeakingBack(true);
+      speakCalmly(undoMsg, () => setIsSpeakingBack(false), { lang: ttsLang });
+    }
   }, []);
 
   const speakOrderSummary = useCallback((orderToSpeak: TailorOrder) => {
-    const summary = buildSpokenConfirmation(orderToSpeak);
+    const lang = speakLanguageRef.current;
+    const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+    const summary = buildSpokenConfirmation(orderToSpeak, lang);
     setLastSpokenSummary(summary);
     setIsSpeakingBack(true);
-    speakCalmly(summary, () => {
-      setIsSpeakingBack(false);
-    });
+    speakCalmly(
+      summary,
+      () => {
+        setIsSpeakingBack(false);
+      },
+      { lang: ttsLang }
+    );
   }, []);
 
   const schedulePauseReadback = useCallback(
@@ -208,19 +286,402 @@ export function VoiceCaptureScreen({
     [clearPauseTimer, speakOrderSummary]
   );
 
+  const disconnectMicrophone = useCallback(
+    (customTicker?: string) => {
+      isListeningRef.current = false;
+      isPausedRef.current = false;
+      setIsListening(false);
+      setIsPaused(false);
+      clearPauseTimer();
+      clearRestartTimer();
+      stopMediaStream();
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore
+        }
+        recognitionRef.current = null;
+      }
+      if (customTicker !== undefined) {
+        setLiveTicker(customTicker);
+      }
+    },
+    [clearPauseTimer, clearRestartTimer, stopMediaStream]
+  );
+
+  const requestNoiseSuppressedMicStream = useCallback(async () => {
+    if (
+      mediaStreamRef.current ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+        },
+      });
+      if (!isListeningRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+    } catch (err) {
+      const errName = (err as { name?: string })?.name;
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        disconnectMicrophone();
+        setMicStatusNote(
+          'Microphone permission was denied. You can still test everything using "Try Sample Voice Demo" or the voice command input below.'
+        );
+      }
+    }
+  }, [disconnectMicrophone]);
+
+  const startOrResumeMicrophone = useCallback(
+    (options?: { customTicker?: string; skipStopSpeaking?: boolean }) => {
+      if (!options?.skipStopSpeaking) {
+        stopSpeaking();
+      }
+
+      // If recognition is already running (e.g. Standby / Paused), immediately unpause without restarting
+      if (recognitionRef.current && isListeningRef.current) {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        setMicStatusNote(null);
+        setLiveTicker(
+          options?.customTicker || 'Listening continuously... speak measurements naturally.'
+        );
+        return true;
+      }
+
+      const SpeechRec =
+        (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike })
+          .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike })
+          .webkitSpeechRecognition;
+
+      if (!SpeechRec) {
+        setMicStatusNote(
+          'Live SpeechRecognition is not available in this browser. Use "Try Sample Voice Demo" or type a spoken phrase below.'
+        );
+        return false;
+      }
+
+      try {
+        const recognition = new SpeechRec();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = 'en-IN';
+
+        const scheduleWatchdogRestart = (delayMs = 220) => {
+          clearRestartTimer();
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            if (!isListeningRef.current || !recognitionRef.current) return;
+            try {
+              recognitionRef.current.start();
+            } catch (err) {
+              const errName = (err as { name?: string })?.name;
+              if (errName === 'InvalidStateError') return;
+              try {
+                recognitionRef.current.abort?.();
+              } catch {
+                // Ignore
+              }
+              window.setTimeout(() => {
+                if (!isListeningRef.current || !recognitionRef.current) return;
+                try {
+                  recognitionRef.current.start();
+                } catch {
+                  // Ignore if browser refuses restart
+                }
+              }, 60);
+            }
+          }, delayMs);
+        };
+
+        recognition.onresult = (event: SpeechRecognitionEventLike) => {
+          let interim = '';
+          const finalSegments: Array<{ transcript: string; confidence?: number }> = [];
+
+          for (let i = event.resultIndex; i < event.results.length; i += 1) {
+            const res = event.results[i];
+            const transcript = res[0]?.transcript ?? '';
+            const confidence = res[0]?.confidence;
+            if (res.isFinal) {
+              if (transcript.trim()) {
+                finalSegments.push({ transcript: transcript.trim(), confidence });
+              }
+            } else {
+              interim += transcript;
+            }
+          }
+
+          // Never execute commands or commit measurements on interim results; only commit on isFinal === true.
+          // While in Standby (isPaused === true), ignore all measurements/numbers and ONLY listen for final wake phrases.
+          if (isPausedRef.current) {
+            for (const seg of finalSegments) {
+              if (
+                shouldAcceptTranscript(seg.transcript, seg.confidence) &&
+                parseVoiceInput(seg.transcript).action === 'start_mic'
+              ) {
+                handleVoiceStartMicRef.current?.();
+                break;
+              }
+            }
+            return;
+          }
+
+          if (interim.trim()) {
+            clearPauseTimer();
+            setLiveTicker(`Listening: ${interim.trim()}`);
+          }
+
+          for (const seg of finalSegments) {
+            if (!shouldAcceptTranscript(seg.transcript, seg.confidence)) {
+              continue;
+            }
+            clearPauseTimer();
+            setMicStatusNote(null);
+            setLiveTicker(`Heard: "${seg.transcript}"`);
+            applyUtteranceRef.current?.(seg.transcript, { scheduleReadback: true });
+          }
+        };
+
+        recognition.onerror = (event: { error: string }) => {
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            clearRestartTimer();
+            stopMediaStream();
+            isListeningRef.current = false;
+            isPausedRef.current = false;
+            setIsListening(false);
+            setIsPaused(false);
+            recognitionRef.current = null;
+            setMicStatusNote(
+              'Microphone permission was denied. You can still test everything using "Try Sample Voice Demo" or the voice command input below.'
+            );
+            return;
+          }
+
+          if (event.error === 'no-speech' || event.error === 'network' || event.error === 'aborted') {
+            if (event.error === 'network') {
+              setMicStatusNote('Network hiccup — reconnecting voice recognition...');
+            }
+            if (isListeningRef.current) {
+              if (event.error === 'network') {
+                try {
+                  recognition.abort?.();
+                } catch {
+                  // Ignore
+                }
+              }
+              scheduleWatchdogRestart(220);
+            }
+            return;
+          }
+
+          setMicStatusNote(`Voice recognition status: ${event.error}`);
+        };
+
+        recognition.onend = () => {
+          if (isListeningRef.current) {
+            scheduleWatchdogRestart(220);
+          }
+        };
+
+        recognitionRef.current = recognition;
+        isListeningRef.current = true;
+        isPausedRef.current = false;
+        setIsListening(true);
+        setIsPaused(false);
+        setMicStatusNote(null);
+        setLiveTicker(
+          options?.customTicker || 'Listening continuously... speak measurements naturally.'
+        );
+
+        // Engage hardware noise suppression, echo cancellation, and AGC alongside SpeechRecognition
+        void requestNoiseSuppressedMicStream();
+        recognition.start();
+        return true;
+      } catch {
+        clearRestartTimer();
+        stopMediaStream();
+        isListeningRef.current = false;
+        isPausedRef.current = false;
+        setIsListening(false);
+        setIsPaused(false);
+        recognitionRef.current = null;
+        setMicStatusNote(
+          'Could not start browser microphone. Use "Try Sample Voice Demo" or type a command below.'
+        );
+        return false;
+      }
+    },
+    [clearPauseTimer, clearRestartTimer, requestNoiseSuppressedMicStream, stopMediaStream]
+  );
+
+  // Put active SpeechRecognition into Standby (isListening = true, isPaused = true) WITHOUT calling recognition.stop()
+  const pauseMicrophoneToStandby = useCallback(
+    (options?: { customTicker?: string }) => {
+      clearPauseTimer();
+      if (!isListeningRef.current || !recognitionRef.current) {
+        // Start SpeechRecognition directly in Standby if not running yet
+        const started = startOrResumeMicrophone({
+          skipStopSpeaking: true,
+          customTicker:
+            options?.customTicker || 'Standby — Say "Mic chalu karo" to resume.',
+        });
+        if (started) {
+          isPausedRef.current = true;
+          setIsPaused(true);
+          setLiveTicker(
+            options?.customTicker || 'Standby — Say "Mic chalu karo" to resume.'
+          );
+        }
+        return;
+      }
+
+      isPausedRef.current = true;
+      setIsPaused(true);
+      setLiveTicker(
+        options?.customTicker || 'Standby — Say "Mic chalu karo" to resume.'
+      );
+    },
+    [clearPauseTimer, startOrResumeMicrophone]
+  );
+
+  const handleSave = useCallback(
+    (options?: { speakConfirmation?: boolean }) => {
+      clearPauseTimer();
+      clearDemoTimers();
+      disconnectMicrophone();
+      playSaveChime();
+
+      if (options?.speakConfirmation) {
+        const lang = speakLanguageRef.current;
+        const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+        const saveMsg = lang === 'hi' ? 'Order save ho gaya hai' : 'Order saved';
+        suppressUnmountStopSpeakingRef.current = true;
+        speakCalmly(saveMsg, undefined, { lang: ttsLang });
+      } else {
+        suppressUnmountStopSpeakingRef.current = false;
+        stopSpeaking();
+      }
+
+      const currentDraft = draftRef.current;
+      const finalized: TailorOrder = {
+        ...currentDraft,
+        customerName: currentDraft.customerName.trim() || 'Walk-in Customer',
+        garmentType: currentDraft.garmentType.trim() || 'Custom Garment',
+        deliveryDay: currentDraft.deliveryDay.trim() || 'To be confirmed',
+        updatedAt: new Date().toISOString(),
+      };
+      onSaveOrder(finalized);
+    },
+    [clearDemoTimers, clearPauseTimer, disconnectMicrophone, onSaveOrder]
+  );
+
+  const handleVoiceStartMic = useCallback(() => {
+    const now = Date.now();
+    // Deduplicate interim + final wake triggers firing back-to-back within 1.5s
+    if (!isPausedRef.current && isListeningRef.current && now - lastWakeTimestampRef.current < 1500) {
+      return;
+    }
+    lastWakeTimestampRef.current = now;
+
+    const lang = speakLanguageRef.current;
+    const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+    const startMsg = lang === 'hi' ? 'Mic chalu ho gaya hai' : 'Microphone started';
+
+    startOrResumeMicrophone({
+      skipStopSpeaking: true,
+      customTicker: `${startMsg} — listening for measurements...`,
+    });
+
+    playMeasurementChime();
+    setLastSpokenSummary(startMsg);
+    setIsSpeakingBack(true);
+    speakCalmly(startMsg, () => setIsSpeakingBack(false), { lang: ttsLang });
+  }, [startOrResumeMicrophone]);
+
+  useEffect(() => {
+    handleVoiceStartMicRef.current = handleVoiceStartMic;
+  }, [handleVoiceStartMic]);
+
   const applyUtterance = useCallback(
-    (phrase: string, options?: { scheduleReadback?: boolean; instantConfirm?: boolean }) => {
+    (
+      phrase: string,
+      options?: { scheduleReadback?: boolean; instantConfirm?: boolean; preserveCardFocus?: boolean }
+    ) => {
       const parsed = parseVoiceInput(phrase);
       const instantConfirm = options?.instantConfirm ?? true;
+      const lang = speakLanguageRef.current;
+      const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+
+      if (parsed.action === 'set_language_en') {
+        speakLanguageRef.current = 'en';
+        setSpeakLanguage('en');
+        const msg = 'Switched to English';
+        playMeasurementChime();
+        setLastSpokenSummary(msg);
+        setLiveTicker(`${msg} — Speak Back set to English.`);
+        setIsSpeakingBack(true);
+        speakCalmly(msg, () => setIsSpeakingBack(false), { lang: 'en-IN' });
+        return;
+      }
+
+      if (parsed.action === 'set_language_hi') {
+        speakLanguageRef.current = 'hi';
+        setSpeakLanguage('hi');
+        const msg = 'Hindi mein bolunga';
+        playMeasurementChime();
+        setLastSpokenSummary(msg);
+        setLiveTicker(`${msg} — Speak Back set to हिंदी.`);
+        setIsSpeakingBack(true);
+        speakCalmly(msg, () => setIsSpeakingBack(false), { lang: 'hi-IN' });
+        return;
+      }
+
+      if (parsed.action === 'start_mic') {
+        handleVoiceStartMic();
+        return;
+      }
+
+      if (parsed.action === 'stop_mic') {
+        const stopMsg = lang === 'hi' ? 'Mic band kar diya hai' : 'Microphone paused';
+        pauseMicrophoneToStandby({
+          customTicker: `${stopMsg} — Standby: say "Mic chalu karo" to resume.`,
+        });
+        setLastSpokenSummary(stopMsg);
+        setIsSpeakingBack(true);
+        speakCalmly(stopMsg, () => setIsSpeakingBack(false), { lang: ttsLang });
+        return;
+      }
+
+      if (parsed.action === 'save_order') {
+        handleSave({ speakConfirmation: true });
+        return;
+      }
 
       if (parsed.action === 'undo') {
-        handleUndo();
+        handleUndo({ speakFeedback: true });
         return;
       }
 
       if (parsed.action === 'take_photo') {
+        const camMsg = lang === 'hi' ? 'Camera khol raha hoon' : 'Opening camera';
         setShowPhotoPicker(true);
-        setLiveTicker(`"Take fabric photo" — opened fabric photo picker.`);
+        fileInputRef.current?.click();
+        playMeasurementChime();
+        setLastSpokenSummary(camMsg);
+        setLiveTicker(`${camMsg} — camera & fabric photo ready.`);
+        setIsSpeakingBack(true);
+        speakCalmly(camMsg, () => setIsSpeakingBack(false), { lang: ttsLang });
         return;
       }
 
@@ -229,9 +690,18 @@ export function VoiceCaptureScreen({
         return;
       }
 
-      // Direct number input into the currently active/focused measurement card
-      const focusedKey = activeCardKeyRef.current;
-      if (parsed.standaloneNumber !== undefined && parsed.standaloneNumber !== null) {
+      const hasNamedUpdates =
+        Boolean(parsed.customerName) ||
+        Boolean(parsed.garmentType) ||
+        Boolean(parsed.fabricNote) ||
+        Boolean(parsed.neckStyle) ||
+        Boolean(parsed.deliveryDay) ||
+        parsed.priceInr !== undefined ||
+        parsed.changedKeys.length > 0;
+
+      // Only fill the currently clicked/focused card when speech contains ONLY a number without any field name
+      if (!hasNamedUpdates && parsed.standaloneNumber !== undefined && parsed.standaloneNumber !== null) {
+        const focusedKey = activeCardKeyRef.current;
         const num = parsed.standaloneNumber;
         if (focusedKey) {
           setDraft((prev) => {
@@ -245,44 +715,42 @@ export function VoiceCaptureScreen({
               updatedAt: new Date().toISOString(),
             };
           });
+          setEditingKey(null);
           triggerGreenFlash([focusedKey]);
 
           const anomaly = checkMeasurementAnomaly(focusedKey, num);
           const confirmPhrase = anomaly
-            ? anomaly.question
-            : formatShortFieldConfirmation(focusedKey, num);
+            ? formatAnomalyQuestion(anomaly, lang)
+            : formatShortFieldConfirmation(focusedKey, num, lang);
 
           setLastSpokenSummary(confirmPhrase);
           setLiveTicker(`Filled ${confirmPhrase}`);
           if (instantConfirm) {
             playMeasurementChime();
             setIsSpeakingBack(true);
-            speakCalmly(confirmPhrase, () => setIsSpeakingBack(false));
+            speakCalmly(confirmPhrase, () => setIsSpeakingBack(false), { lang: ttsLang });
           }
           return;
         }
 
         // Number heard without field name and no card focused
-        const guidance = 'Say field name, like chest 32';
+        const guidance =
+          lang === 'hi'
+            ? 'नाप का नाम बोलें, जैसे सीना 32'
+            : 'Say field name, like chest 32';
         setLastSpokenSummary(guidance);
         setLiveTicker(`Heard ${num} without field name — ${guidance}.`);
         if (instantConfirm) {
           setIsSpeakingBack(true);
-          speakCalmly(guidance, () => setIsSpeakingBack(false), { volume: 0.78 });
+          speakCalmly(guidance, () => setIsSpeakingBack(false), {
+            volume: 0.78,
+            lang: ttsLang,
+          });
         }
         return;
       }
 
-      const hasUpdates =
-        Boolean(parsed.customerName) ||
-        Boolean(parsed.garmentType) ||
-        Boolean(parsed.fabricNote) ||
-        Boolean(parsed.neckStyle) ||
-        Boolean(parsed.deliveryDay) ||
-        parsed.priceInr !== undefined ||
-        parsed.changedKeys.length > 0;
-
-      if (!hasUpdates) {
+      if (!hasNamedUpdates) {
         setLiveTicker(`Heard: "${phrase}" (no measurement keywords matched)`);
         return;
       }
@@ -308,6 +776,19 @@ export function VoiceCaptureScreen({
         return next;
       });
 
+      // Named field always overrides any previously clicked/focused card and clears/moves active focus
+      if (!options?.preserveCardFocus) {
+        setEditingKey(null);
+        if (parsed.changedKeys.length > 0) {
+          const nextFocusedKey = parsed.changedKeys[parsed.changedKeys.length - 1];
+          setActiveCardKey(nextFocusedKey);
+          activeCardKeyRef.current = nextFocusedKey;
+        } else {
+          setActiveCardKey(null);
+          activeCardKeyRef.current = null;
+        }
+      }
+
       if (parsed.changedKeys.length > 0) {
         triggerGreenFlash(parsed.changedKeys);
 
@@ -317,9 +798,9 @@ export function VoiceCaptureScreen({
           .find((w) => w !== null);
 
         const shortSpoken = firstAnomaly
-          ? firstAnomaly.question
+          ? formatAnomalyQuestion(firstAnomaly, lang)
           : parsed.changedKeys
-              .map((k) => formatShortFieldConfirmation(k, parsed.measurementUpdates[k]!))
+              .map((k) => formatShortFieldConfirmation(k, parsed.measurementUpdates[k]!, lang))
               .join(', ');
 
         setLastSpokenSummary(shortSpoken);
@@ -327,7 +808,7 @@ export function VoiceCaptureScreen({
         if (instantConfirm) {
           playMeasurementChime();
           setIsSpeakingBack(true);
-          speakCalmly(shortSpoken, () => setIsSpeakingBack(false));
+          speakCalmly(shortSpoken, () => setIsSpeakingBack(false), { lang: ttsLang });
         }
       }
 
@@ -335,120 +816,54 @@ export function VoiceCaptureScreen({
         schedulePauseReadback(nextOrderSnapshot);
       }
     },
-    [handleUndo, pushHistory, schedulePauseReadback, speakOrderSummary, triggerGreenFlash]
+    [
+      handleSave,
+      handleUndo,
+      handleVoiceStartMic,
+      pauseMicrophoneToStandby,
+      pushHistory,
+      schedulePauseReadback,
+      speakOrderSummary,
+      triggerGreenFlash,
+    ]
   );
 
-  const toggleMicrophone = useCallback(() => {
-    if (isListeningRef.current) {
-      isListeningRef.current = false;
-      setIsListening(false);
-      clearPauseTimer();
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // Ignore
+  useEffect(() => {
+    applyUtteranceRef.current = applyUtterance;
+  }, [applyUtterance]);
+
+  const handlePrimaryMicToggle = useCallback(() => {
+    if (!isListeningRef.current) {
+      startOrResumeMicrophone();
+      return;
+    }
+    if (!isPausedRef.current) {
+      pauseMicrophoneToStandby();
+      return;
+    }
+    startOrResumeMicrophone();
+  }, [pauseMicrophoneToStandby, startOrResumeMicrophone]);
+
+  const handleCardTap = useCallback(
+    (key: MeasurementKey, label: string, openNumericInput: boolean) => {
+      setActiveCardKey(key);
+      activeCardKeyRef.current = key;
+      if (openNumericInput) {
+        setEditingKey(key);
       }
-      setLiveTicker('Microphone paused.');
-      return;
-    }
-
-    const SpeechRec =
-      (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike })
-        .webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setMicStatusNote(
-        'Live SpeechRecognition is not available in this browser. Use "Try Sample Voice Demo" or type a spoken phrase below.'
-      );
-      return;
-    }
-
-    try {
-      stopSpeaking();
-      const recognition = new SpeechRec();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = 'en-IN';
-
-      recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        clearPauseTimer();
-        let interim = '';
-        let finalText = '';
-
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalText += `${transcript} `;
-          } else {
-            interim += transcript;
-          }
-        }
-
-        if (interim.trim()) {
-          setLiveTicker(`Listening: ${interim.trim()}`);
-        }
-
-        if (finalText.trim()) {
-          const cleanFinal = finalText.trim();
-          setLiveTicker(`Heard: "${cleanFinal}"`);
-          applyUtterance(cleanFinal, { scheduleReadback: true });
-        }
-      };
-
-      recognition.onerror = (event: { error: string }) => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          isListeningRef.current = false;
-          setIsListening(false);
-          setMicStatusNote(
-            'Microphone permission was denied. You can still test everything using "Try Sample Voice Demo" or the voice command input below.'
-          );
-        } else if (event.error !== 'no-speech') {
-          setMicStatusNote(`Voice recognition status: ${event.error}`);
-        }
-      };
-
-      recognition.onend = () => {
-        if (isListeningRef.current) {
-          try {
-            recognition.start();
-          } catch {
-            isListeningRef.current = false;
-            setIsListening(false);
-          }
-        }
-      };
-
-      recognitionRef.current = recognition;
-      isListeningRef.current = true;
-      setIsListening(true);
-      setMicStatusNote(null);
-      setLiveTicker('Listening continuously... speak measurements naturally.');
-      recognition.start();
-    } catch {
-      isListeningRef.current = false;
-      setIsListening(false);
-      setMicStatusNote(
-        'Could not start browser microphone. Use "Try Sample Voice Demo" or type a command below.'
-      );
-    }
-  }, [applyUtterance, clearPauseTimer]);
+      startOrResumeMicrophone({
+        customTicker: `Listening for ${label}... speak a number or any field.`,
+      });
+    },
+    [startOrResumeMicrophone]
+  );
 
   // 1-Click Judge Demo Animator
   const runSampleVoiceDemo = useCallback(() => {
     clearDemoTimers();
     clearPauseTimer();
     stopSpeaking();
-
-    if (isListeningRef.current) {
-      isListeningRef.current = false;
-      setIsListening(false);
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // Ignore
-      }
-    }
+    disconnectMicrophone();
 
     setIsDemoRunning(true);
     setDemoStepLabel('Step 1 of 3 · Capturing full spoken order...');
@@ -476,7 +891,11 @@ export function VoiceCaptureScreen({
     // Stream step 1 phrase visually
     const t1 = window.setTimeout(() => {
       setLiveTicker(`Heard: "${step1}"`);
-      applyUtterance(step1, { scheduleReadback: false, instantConfirm: false });
+      applyUtterance(step1, {
+        scheduleReadback: false,
+        instantConfirm: false,
+        preserveCardFocus: true,
+      });
     }, 450);
 
     // Pause then run step 2 mid-order edit ("Change sleeve to 23")
@@ -487,7 +906,10 @@ export function VoiceCaptureScreen({
 
     const t3 = window.setTimeout(() => {
       setLiveTicker(`Heard: "${step2}"`);
-      applyUtterance(step2, { scheduleReadback: false });
+      applyUtterance(step2, {
+        scheduleReadback: false,
+        preserveCardFocus: true,
+      });
     }, 2350);
 
     // Step 3: Calm spoken confirmation after pause
@@ -587,21 +1009,6 @@ export function VoiceCaptureScreen({
 
   const anomalies = useMemo(() => getAllAnomalies(draft.measurements), [draft.measurements]);
 
-  const handleSave = () => {
-    clearPauseTimer();
-    clearDemoTimers();
-    stopSpeaking();
-    playSaveChime();
-    const finalized: TailorOrder = {
-      ...draft,
-      customerName: draft.customerName.trim() || 'Walk-in Customer',
-      garmentType: draft.garmentType.trim() || 'Custom Garment',
-      deliveryDay: draft.deliveryDay.trim() || 'To be confirmed',
-      updatedAt: new Date().toISOString(),
-    };
-    onSaveOrder(finalized);
-  };
-
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-28 space-y-5">
       {/* Top Action & Judge Demo Bar */}
@@ -669,29 +1076,50 @@ export function VoiceCaptureScreen({
         className="bg-white border border-[#E2E0D8] rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center gap-3">
-          {/* Continuous Mic Toggle */}
+          {/* Primary Mic Button: Start -> Pause (Standby) -> Resume Listening */}
           <button
             type="button"
-            onClick={toggleMicrophone}
-            aria-pressed={isListening}
-            className={`min-h-[52px] px-5 py-2.5 rounded-xl font-bold text-base flex items-center gap-2.5 transition-all ${
-              isListening
+            onClick={handlePrimaryMicToggle}
+            aria-pressed={isListening && !isPaused}
+            data-testid="primary-mic-button"
+            className={`min-h-[52px] px-5 py-2.5 rounded-xl font-bold text-base flex items-center gap-2.5 ${
+              isListening && !isPaused
                 ? 'bg-red-600 hover:bg-red-700 text-white ring-4 ring-red-500/25'
-                : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white mic-glow'
+                : isListening && isPaused
+                  ? 'bg-amber-400 hover:bg-amber-300 border-2 border-[#141413] text-[#141413]'
+                  : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white mic-glow'
             }`}
           >
-            {isListening ? (
-              <>
-                <MicOff className="w-5 h-5" aria-hidden="true" />
-                <span>Stop Listening</span>
-              </>
-            ) : (
+            {!isListening ? (
               <>
                 <Mic className="w-5 h-5" aria-hidden="true" />
                 <span>Start Mic Listening</span>
               </>
+            ) : isPaused ? (
+              <>
+                <Mic className="w-5 h-5" aria-hidden="true" />
+                <span>Resume Listening</span>
+              </>
+            ) : (
+              <>
+                <Pause className="w-5 h-5" aria-hidden="true" />
+                <span>Pause</span>
+              </>
             )}
           </button>
+
+          {/* Full Mic Off Button to completely disconnect the microphone */}
+          {isListening && (
+            <button
+              type="button"
+              onClick={() => disconnectMicrophone('Microphone turned off completely.')}
+              data-testid="mic-off-button"
+              className="min-h-[52px] px-4 py-2.5 rounded-xl bg-[#141413] hover:bg-[#2C2C2A] text-white text-sm font-bold flex items-center gap-2 transition-colors"
+            >
+              <MicOff className="w-4 h-4" aria-hidden="true" />
+              <span>Mic Off</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -702,9 +1130,46 @@ export function VoiceCaptureScreen({
             <span>{isSpeakingBack ? 'Speaking...' : 'Confirm & Speak Back'}</span>
           </button>
 
+          {/* Hindi (default) / English Voice Readback Toggle */}
           <button
             type="button"
-            onClick={handleUndo}
+            onClick={() => {
+              stopSpeaking();
+              setIsSpeakingBack(false);
+              setSpeakLanguage((prev) => (prev === 'hi' ? 'en' : 'hi'));
+            }}
+            aria-pressed={speakLanguage === 'hi'}
+            data-testid="speak-language-toggle"
+            className="min-h-[52px] px-4 py-2.5 rounded-xl bg-[#FAFAF7] hover:bg-[#F1EFE7] border border-[#CFCBC0] text-[#141413] text-sm font-bold flex items-center gap-2 transition-colors"
+          >
+            <Volume2 className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+            <span>
+              Speak Back:{' '}
+              <span
+                className={
+                  speakLanguage === 'hi'
+                    ? 'text-[#1D4ED8] underline underline-offset-4 font-extrabold'
+                    : 'text-[#6B6A62] font-medium'
+                }
+              >
+                हिंदी
+              </span>
+              <span className="text-[#8C8A80] mx-1">/</span>
+              <span
+                className={
+                  speakLanguage === 'en'
+                    ? 'text-[#1D4ED8] underline underline-offset-4 font-extrabold'
+                    : 'text-[#6B6A62] font-medium'
+                }
+              >
+                English
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleUndo()}
             disabled={history.length === 0}
             className="min-h-[52px] px-4 py-2.5 rounded-xl bg-[#FAFAF7] hover:bg-[#F1EFE7] disabled:opacity-45 border border-[#CFCBC0] text-[#141413] text-sm font-bold flex items-center gap-2 transition-colors"
           >
@@ -722,6 +1187,27 @@ export function VoiceCaptureScreen({
           </button>
         </div>
 
+        {/* Clear Yellow/Amber Standby Badge when isListening = true && isPaused = true */}
+        {isListening && isPaused && (
+          <div
+            role="status"
+            data-testid="standby-badge"
+            className="rounded-xl bg-amber-100 border-2 border-amber-400 px-4 py-2.5 flex items-center gap-2.5 text-sm sm:text-base font-extrabold text-amber-950"
+          >
+            <Pause className="w-4 h-4 text-amber-800 shrink-0" aria-hidden="true" />
+            <span>Standby — Say &apos;Mic chalu karo&apos; to resume</span>
+          </div>
+        )}
+
+        {/* Hands-Free Voice Control Helper Strip */}
+        <p
+          data-testid="voice-commands-helper"
+          className="text-xs sm:text-sm text-[#4A4942] bg-[#FAFAF7] border border-[#E2E0D8] rounded-xl px-3.5 py-2 font-medium"
+        >
+          <span className="font-bold text-[#141413]">Voice commands:</span>{' '}
+          &ldquo;Mic chalu karo&rdquo; &bull; &ldquo;Saara naap batao&rdquo; &bull; &ldquo;Undo&rdquo; &bull; &ldquo;Camera kholo&rdquo; &bull; &ldquo;English / Hindi karo&rdquo; &bull; &ldquo;Mic band karo&rdquo; &bull; &ldquo;Order save karo&rdquo;
+        </p>
+
         {/* Manual / Simulated Voice Phrase Bar + Quick Voice Test Chips */}
         <form onSubmit={handleManualCommandSubmit} className="flex flex-col sm:flex-row gap-2.5">
           <label htmlFor="voice-phrase-input" className="sr-only">
@@ -732,7 +1218,7 @@ export function VoiceCaptureScreen({
             type="text"
             value={manualInput}
             onChange={(e) => setManualInput(e.target.value)}
-            placeholder='Type a voice phrase (e.g. "Change sleeve to 23", "length 420", "sleeve twenty-two and a half")...'
+            placeholder='Type a voice phrase (e.g. "sleeve change karke 23 karo", "seena 38", "gala sadhe saat")...'
             className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl border border-[#CFCBC0] bg-[#FAFAF7] text-[#141413] placeholder:text-[#6B6A62] text-sm sm:text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
           />
           <button
@@ -751,7 +1237,7 @@ export function VoiceCaptureScreen({
             'seena 38',
             'gala sadhe saat',
             'gala 72',
-            'Change sleeve to 23',
+            'sleeve change karke 23 karo',
             '32',
             'Undo last',
           ].map((phrase) => (
@@ -1019,7 +1505,12 @@ export function VoiceCaptureScreen({
               <div
                 key={field.key}
                 data-testid={`measurement-card-${field.key}`}
-                className={`rounded-2xl border-2 p-4 transition-all duration-300 flex flex-col justify-between gap-3 ${cardClasses}`}
+                onClick={(e) => {
+                  const target = e.target as HTMLElement;
+                  if (target.closest('button, input')) return;
+                  handleCardTap(field.key, field.label, false);
+                }}
+                className={`rounded-2xl border-2 p-4 transition-all duration-300 flex flex-col justify-between gap-3 cursor-pointer ${cardClasses}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -1109,10 +1600,7 @@ export function VoiceCaptureScreen({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingKey(field.key);
-                        setActiveCardKey(field.key);
-                      }}
+                      onClick={() => handleCardTap(field.key, field.label, true)}
                       aria-label={`Edit ${field.label}: ${val !== undefined ? `${val} inches` : 'not set'}`}
                       className="w-full text-left min-h-[44px] flex items-baseline gap-1.5 rounded-xl px-1 hover:bg-black/5 transition-colors"
                     >
@@ -1183,6 +1671,17 @@ export function VoiceCaptureScreen({
         />
       </section>
 
+      {/* Persistent Hidden Camera / File Capture Input (always mounted so voice commands can trigger it directly) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileSelected}
+        data-testid="fabric-camera-input"
+        className="hidden"
+      />
+
       {/* Fabric Photo Modal (Camera Upload + Sample Swatch Picker) */}
       {showPhotoPicker && (
         <div
@@ -1205,15 +1704,6 @@ export function VoiceCaptureScreen({
                 <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={handleFileSelected}
-              className="hidden"
-            />
 
             <button
               type="button"
@@ -1259,10 +1749,17 @@ export function VoiceCaptureScreen({
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <span
               className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                isListening ? 'bg-red-600' : 'bg-white/10'
+                isListening && !isPaused
+                  ? 'bg-red-600'
+                  : isListening && isPaused
+                    ? 'bg-amber-400 text-[#141413]'
+                    : 'bg-white/10'
               }`}
             >
-              <Mic className="w-4 h-4 text-white" aria-hidden="true" />
+              <Mic
+                className={`w-4 h-4 ${isListening && isPaused ? 'text-[#141413]' : 'text-white'}`}
+                aria-hidden="true"
+              />
             </span>
             <p
               data-testid="live-transcript-ticker"
@@ -1274,7 +1771,7 @@ export function VoiceCaptureScreen({
 
           <button
             type="button"
-            onClick={handleSave}
+            onClick={() => handleSave()}
             className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#141413] font-extrabold text-sm sm:text-base flex items-center gap-2 shrink-0 transition-colors"
           >
             <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" />

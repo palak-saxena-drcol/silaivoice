@@ -6,6 +6,7 @@ import {
   getAllAnomalies,
   parseSpokenNumber,
   parseVoiceInput,
+  shouldAcceptTranscript,
 } from './voiceParser';
 import { buildSpokenConfirmation, formatWhatsAppReceipt } from './orderFormatting';
 import type { TailorOrder } from '../types/order';
@@ -101,16 +102,82 @@ test('parseVoiceInput extracts full tailoring utterance and standalone numbers',
   assert.equal(standaloneFraction.standaloneNumber, 32.5);
 });
 
-test('parseVoiceInput handles mid-order voice edits and action commands', () => {
+test('parseVoiceInput handles mid-order voice edits, Hinglish edits, and action commands', () => {
   const editRes = parseVoiceInput('Change sleeve to 23');
   assert.equal(editRes.measurementUpdates.sleeve, 23);
   assert.deepEqual(editRes.changedKeys, ['sleeve']);
 
-  const undoRes = parseVoiceInput('Undo last');
-  assert.equal(undoRes.action, 'undo');
+  const hinglishEdit = parseVoiceInput('sleeve change karke 23 karo');
+  assert.equal(hinglishEdit.measurementUpdates.sleeve, 23);
+  assert.deepEqual(hinglishEdit.changedKeys, ['sleeve']);
+  assert.equal(hinglishEdit.standaloneNumber, undefined);
 
-  const photoRes = parseVoiceInput('Take fabric photo');
-  assert.equal(photoRes.action, 'take_photo');
+  const hinglishNeckEdit = parseVoiceInput('gala ko sadhe saat kar do');
+  assert.equal(hinglishNeckEdit.measurementUpdates.neck, 7.5);
+  assert.deepEqual(hinglishNeckEdit.changedKeys, ['neck']);
+
+  assert.equal(parseVoiceInput('Undo last').action, 'undo');
+  assert.equal(parseVoiceInput('pichla hatao').action, 'undo');
+  assert.equal(parseVoiceInput('galti ho gayi hai').action, 'undo');
+  assert.equal(parseVoiceInput('wapas hatao').action, 'undo');
+
+  assert.equal(parseVoiceInput('mic chalu karo').action, 'start_mic');
+  assert.equal(parseVoiceInput('mic on karo').action, 'start_mic');
+  assert.equal(parseVoiceInput('start mic').action, 'start_mic');
+  assert.equal(parseVoiceInput('sunna shuru karo').action, 'start_mic');
+  assert.equal(parseVoiceInput('chalu karo').action, 'start_mic');
+  assert.equal(parseVoiceInput('please resume listening').action, 'start_mic');
+  assert.equal(parseVoiceInput('listening start karo').action, 'start_mic');
+
+  assert.equal(parseVoiceInput('mic band karo').action, 'stop_mic');
+  assert.equal(parseVoiceInput('mic band').action, 'stop_mic');
+  assert.equal(parseVoiceInput('stop listening').action, 'stop_mic');
+  assert.equal(parseVoiceInput('stop mic').action, 'stop_mic');
+  assert.equal(parseVoiceInput('ruk jao').action, 'stop_mic');
+  assert.equal(parseVoiceInput('sunna band karo').action, 'stop_mic');
+  assert.equal(parseVoiceInput('please pause listening').action, 'stop_mic');
+  assert.equal(parseVoiceInput('mic roko').action, 'stop_mic');
+
+  assert.equal(parseVoiceInput('bol ke wapas batao').action, 'confirm');
+  assert.equal(parseVoiceInput('saara naap batao').action, 'confirm');
+  assert.equal(parseVoiceInput('wapas batao').action, 'confirm');
+  assert.equal(parseVoiceInput('poora naap sunao').action, 'confirm');
+  assert.equal(parseVoiceInput('repeat all').action, 'confirm');
+  assert.equal(parseVoiceInput('read back').action, 'confirm');
+  assert.equal(parseVoiceInput('read all measurements').action, 'confirm');
+
+  assert.equal(parseVoiceInput('order save karo').action, 'save_order');
+  assert.equal(parseVoiceInput('save order').action, 'save_order');
+  assert.equal(parseVoiceInput('save karo').action, 'save_order');
+  assert.equal(parseVoiceInput('order jama karo').action, 'save_order');
+  assert.equal(parseVoiceInput('ye order rakho').action, 'save_order');
+
+  assert.equal(parseVoiceInput('Take fabric photo').action, 'take_photo');
+  assert.equal(parseVoiceInput('camera kholo').action, 'take_photo');
+  assert.equal(parseVoiceInput('open camera').action, 'take_photo');
+  assert.equal(parseVoiceInput('camera on karo').action, 'take_photo');
+  assert.equal(parseVoiceInput('kapde ki photo khicho').action, 'take_photo');
+  assert.equal(parseVoiceInput('fabric photo lo').action, 'take_photo');
+  assert.equal(parseVoiceInput('tasveer len').action, 'take_photo');
+  assert.equal(parseVoiceInput('click photo capture').action, 'take_photo');
+
+  assert.equal(parseVoiceInput('english mein bolo').action, 'set_language_en');
+  assert.equal(parseVoiceInput('angrezi karo').action, 'set_language_en');
+  assert.equal(parseVoiceInput('switch language to english').action, 'set_language_en');
+  assert.equal(parseVoiceInput('speak in english').action, 'set_language_en');
+  assert.equal(parseVoiceInput('hindi se english karo').action, 'set_language_en');
+
+  assert.equal(parseVoiceInput('hindi mein bol').action, 'set_language_hi');
+  assert.equal(parseVoiceInput('hindi karo').action, 'set_language_hi');
+  assert.equal(parseVoiceInput('switch to hindi bhasha').action, 'set_language_hi');
+  assert.equal(parseVoiceInput('change language to hindi').action, 'set_language_hi');
+  assert.equal(parseVoiceInput('english se hindi karo').action, 'set_language_hi');
+
+  // Ensure normal tailoring phrases never trigger false-positive commands
+  const normalOrder = parseVoiceInput('cotton kurta, collar neck, length 42');
+  assert.equal(normalOrder.action, undefined);
+  assert.equal(normalOrder.garmentType, 'Cotton Kurta');
+  assert.equal(normalOrder.measurementUpdates.length, 42);
 });
 
 test('checkMeasurementAnomaly catches length 420 -> 42 and gala 72 -> neck 7.5', () => {
@@ -135,9 +202,11 @@ test('checkMeasurementAnomaly catches length 420 -> 42 and gala 72 -> neck 7.5',
   assert.equal(all[1].suggestedValue, 15);
 });
 
-test('formatShortFieldConfirmation, buildSpokenConfirmation, and formatWhatsAppReceipt format clean summaries', () => {
+test('formatShortFieldConfirmation, buildSpokenConfirmation, and formatWhatsAppReceipt format clean English and Hindi summaries', () => {
   assert.equal(formatShortFieldConfirmation('chest', 32), 'Chest 32');
   assert.equal(formatShortFieldConfirmation('neck', 7.5), 'Neck 7.5');
+  assert.equal(formatShortFieldConfirmation('chest', 32, 'hi'), 'सीना 32');
+  assert.equal(formatShortFieldConfirmation('neck', 7.5, 'hi'), 'गला 7.5');
 
   const sample: TailorOrder = {
     id: 'SV-103',
@@ -162,8 +231,37 @@ test('formatShortFieldConfirmation, buildSpokenConfirmation, and formatWhatsAppR
     'Logged cotton kurta for Customer X, length 42, shoulder 15, sleeve 23, collar neck, delivery Tuesday.'
   );
 
+  const spokenHindi = buildSpokenConfirmation(sample, 'hi');
+  assert.ok(spokenHindi.includes('Customer X के लिए Cotton Kurta नोट किया'));
+  assert.ok(spokenHindi.includes('लंबाई 42'));
+  assert.ok(spokenHindi.includes('आस्तीन 23'));
+  assert.ok(spokenHindi.includes('डिलीवरी Tuesday'));
+
   const wa = formatWhatsAppReceipt(sample);
   assert.ok(wa.includes('Customer: Customer X'));
   assert.ok(wa.includes('Sleeve: 23"'));
   assert.ok(wa.includes('₹700'));
+});
+
+test('shouldAcceptTranscript filters low-confidence background murmurs unless tailoring keyword or command is present', () => {
+  // Low-confidence background chatter & stray numbers are ignored
+  assert.equal(shouldAcceptTranscript('haan bhaiya side mein rakh do', 0.42), false);
+  assert.equal(shouldAcceptTranscript('32', 0.45), false);
+  assert.equal(shouldAcceptTranscript('umm hello 45', 0.64), false);
+
+  // Low-confidence clear tailoring keywords or voice commands still pass
+  assert.equal(shouldAcceptTranscript('seena 38', 0.52), true);
+  assert.equal(shouldAcceptTranscript('gala sadhe saat', 0.48), true);
+  assert.equal(shouldAcceptTranscript('cotton kurta', 0.55), true);
+  assert.equal(shouldAcceptTranscript('mic band karo', 0.5), true);
+  assert.equal(shouldAcceptTranscript('chalu karo', 0.45), true);
+  assert.equal(shouldAcceptTranscript('camera kholo', 0.51), true);
+  assert.equal(shouldAcceptTranscript('english karo', 0.49), true);
+
+  // High confidence (>= 0.65) or omitted/0 confidence is accepted
+  assert.equal(shouldAcceptTranscript('32', 0.65), true);
+  assert.equal(shouldAcceptTranscript('32', 0.91), true);
+  assert.equal(shouldAcceptTranscript('32', 0), true);
+  assert.equal(shouldAcceptTranscript('32', undefined), true);
+  assert.equal(shouldAcceptTranscript('   ', 0.95), false);
 });

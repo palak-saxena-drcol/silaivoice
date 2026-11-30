@@ -3,6 +3,7 @@ import type {
   MeasurementKey,
   MeasurementMeta,
   Measurements,
+  VoiceLanguage,
   VoiceParseResult,
 } from '../types/order';
 
@@ -398,6 +399,83 @@ function titleCase(str: string): string {
 
 const HINDI_WORD_PATTERN = Object.keys(HINDI_NUMBERS).join('|');
 
+function detectVoiceCommand(lower: string): VoiceParseResult['action'] | undefined {
+  const hasWord = (pattern: RegExp) => pattern.test(lower);
+
+  // 1. Language Switch Commands ("english/angrezi" or "hindi" + action/language keyword)
+  const hasLangTrigger = hasWord(
+    /\b(?:karo|kar|kardo|language|speak|bol(?:o|na)?|bhasha|switch|change)\b/
+  );
+  if (hasLangTrigger) {
+    const englishMatches = [...lower.matchAll(/\b(?:english|angrezi)\b/g)];
+    const hindiMatches = [...lower.matchAll(/\bhindi\b/g)];
+    const lastEnglishIdx =
+      englishMatches.length > 0 ? (englishMatches[englishMatches.length - 1].index ?? -1) : -1;
+    const lastHindiIdx =
+      hindiMatches.length > 0 ? (hindiMatches[hindiMatches.length - 1].index ?? -1) : -1;
+
+    if (lastEnglishIdx > lastHindiIdx && lastEnglishIdx >= 0) {
+      return 'set_language_en';
+    }
+    if (lastHindiIdx > lastEnglishIdx && lastHindiIdx >= 0) {
+      return 'set_language_hi';
+    }
+  }
+
+  // 2. Open Camera / Fabric Photo Commands
+  const hasCameraSubject = hasWord(
+    /\b(?:camera|photo|tasveer|kapde\s+ki\s+photo|fabric\s+photo|click\s+photo)\b/
+  );
+  const hasCameraVerb = hasWord(
+    /\b(?:kholo|khol|on|open|lo|len|khicho|kheencho|take|capture|attach)\b/
+  );
+  if ((hasCameraSubject && hasCameraVerb) || hasWord(/\bcloth\s+photo\b/)) {
+    return 'take_photo';
+  }
+
+  // 3. Resume / Start Mic Commands (check before measurement parsing)
+  const hasMicSubject = hasWord(/\b(?:mic|mike|sunna|listening)\b/);
+  if (
+    (hasMicSubject && hasWord(/\b(?:chalu|on|start|shuru|resume)\b/)) ||
+    hasWord(/\bchalu\s+karo\b/)
+  ) {
+    return 'start_mic';
+  }
+
+  // 4. Pause / Standby Mic Commands
+  if (
+    (hasMicSubject && hasWord(/\b(?:band|stop|pause|ruk|roko)\b/)) ||
+    hasWord(/\bruk\s+jao\b/)
+  ) {
+    return 'stop_mic';
+  }
+
+  // 5. Undo Commands (checked before Read Back so "wapas hatao" maps to undo)
+  if (hasWord(/\b(?:undo|pichla|pichhla|galti|wapas\s+hatao|revert)\b/)) {
+    return 'undo';
+  }
+
+  // 6. Save Order Commands
+  if (
+    hasWord(/\b(?:save|jama|rakho)\b/) &&
+    hasWord(/\b(?:order|karo|do|kar)\b/)
+  ) {
+    return 'save_order';
+  }
+
+  // 7. Read Back / Confirm Commands
+  if (
+    (hasWord(/\b(?:wapas|saara|sara|poora|pura|repeat|read)\b/) &&
+      hasWord(/\b(?:batao|sunao|naap|back|all)\b/)) ||
+    hasWord(/\bbol\s+ke\s+wapas\s+batao\b/) ||
+    /^(?:confirm|confirm\s+order|done)$/.test(lower)
+  ) {
+    return 'confirm';
+  }
+
+  return undefined;
+}
+
 /**
  * Parses a natural spoken utterance or voice command into structured order fields & actions.
  */
@@ -412,19 +490,10 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
 
   const lower = cleaned.toLowerCase();
 
-  // 1. Check standalone action commands first
-  if (/\b(undo\s+last|undo\s+that|undo|revert\s+last)\b/i.test(lower)) {
-    result.action = 'undo';
-    return result;
-  }
-
-  if (/\b(take\s+(?:a\s+)?(?:fabric\s+)?photo|capture\s+(?:fabric|cloth)|attach\s+photo|cloth\s+photo)\b/i.test(lower)) {
-    result.action = 'take_photo';
-    return result;
-  }
-
-  if (/^(?:confirm|confirm\s+order|save\s+order|done)$/i.test(lower)) {
-    result.action = 'confirm';
+  // 1. Check flexible natural hands-free voice control commands first
+  const detectedAction = detectVoiceCommand(lower);
+  if (detectedAction) {
+    result.action = detectedAction;
     return result;
   }
 
@@ -499,16 +568,18 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
     result.priceInr = parseInt(priceMatch[1], 10);
   }
 
-  // 7. Measurement extractions (supports English & Hindi words, spoken fractions, and phonetic aliases)
+  // 7. Measurement extractions (supports English & Hindi words, spoken fractions, Hinglish edit connectors, and phonetic aliases)
   const hindiFractionPrefix = '(?:(?:sadhe|saadhe|sade|saade|sada|saree|sava|sawa|paune|pone)\\s+)?';
   const englishOrHindiWordNum = `(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred|dedh|derh|dhai|dhaai|${HINDI_WORD_PATTERN})`;
   const numberPhraseGroup =
     `(?:${hindiFractionPrefix}\\d+(?:\\.\\d+)?(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?|${hindiFractionPrefix}(?:${englishOrHindiWordNum}(?:[\\s-]+${englishOrHindiWordNum})*)(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?)`;
+  const connectorWords =
+    '(?:change|badal|update|edit|set|make|karke|krke|kar|karo|kardo|do|ke|ka|ki|ko|me|mein|to|is|as|at|into|for|equals?)';
 
   for (const { key, aliases } of MEASUREMENT_ALIASES) {
     const aliasGroup = aliases.map((a) => a.replace(/\s+/g, '\\s+')).join('|');
     const regex = new RegExp(
-      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})(?:\\s+|[,:]\\s*)(?:to\\s+|is\\s+|as\\s+|at\\s+|ka\\s+|ki\\s+|ke\\s+)?(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|,|$|\\s+))`,
+      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})(?:\\s+|[,:]\\s*)(?:${connectorWords}\\s+){0,5}(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|karo|kar|kardo|,|$|\\s+))`,
       'i'
     );
 
@@ -551,11 +622,61 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
   return result;
 }
 
+export const LOW_CONFIDENCE_THRESHOLD = 0.65;
+
+/**
+ * Filters out low-confidence background murmurs (0 < confidence < 0.65)
+ * unless a clear tailoring keyword, order field, or voice command is present.
+ */
+export function shouldAcceptTranscript(
+  rawTranscript: string,
+  confidence?: number
+): boolean {
+  const cleaned = rawTranscript.trim();
+  if (!cleaned) return false;
+
+  if (confidence !== undefined && confidence > 0 && confidence < LOW_CONFIDENCE_THRESHOLD) {
+    const parsed = parseVoiceInput(cleaned);
+    const hasClearIntent =
+      Boolean(parsed.action) ||
+      parsed.changedKeys.length > 0 ||
+      Boolean(parsed.customerName) ||
+      Boolean(parsed.garmentType) ||
+      Boolean(parsed.fabricNote) ||
+      Boolean(parsed.neckStyle) ||
+      Boolean(parsed.deliveryDay) ||
+      parsed.priceInr !== undefined;
+
+    return hasClearIntent;
+  }
+
+  return true;
+}
+
+export const HINDI_SPOKEN_LABELS: Record<MeasurementKey, string> = {
+  length: 'लंबाई',
+  shoulder: 'तीरा',
+  sleeve: 'आस्तीन',
+  chest: 'सीना',
+  waist: 'कमर',
+  hip: 'हिप',
+  neck: 'गला',
+  armhole: 'मोढा',
+  bottom: 'मोहरी',
+};
+
 /**
  * Formats a short, eyes-free spoken confirmation for a single measurement field
- * (e.g., "Chest 32", "Neck 7.5").
+ * (e.g., "Chest 32" in English, or "सीना 32" in Hindi).
  */
-export function formatShortFieldConfirmation(key: MeasurementKey, value: number): string {
+export function formatShortFieldConfirmation(
+  key: MeasurementKey,
+  value: number,
+  lang: VoiceLanguage = 'en'
+): string {
+  if (lang === 'hi') {
+    return `${HINDI_SPOKEN_LABELS[key]} ${value}`;
+  }
   const shortLabels: Record<MeasurementKey, string> = {
     length: 'Length',
     shoulder: 'Shoulder',
@@ -568,6 +689,16 @@ export function formatShortFieldConfirmation(key: MeasurementKey, value: number)
     bottom: 'Bottom',
   };
   return `${shortLabels[key]} ${value}`;
+}
+
+export function formatAnomalyQuestion(
+  anomaly: AnomalyWarning,
+  lang: VoiceLanguage = 'en'
+): string {
+  if (lang === 'hi') {
+    return `क्या आपने ${HINDI_SPOKEN_LABELS[anomaly.key]} ${anomaly.suggestedValue} बोला?`;
+  }
+  return anomaly.question;
 }
 
 /**

@@ -51,6 +51,8 @@ export type AppScreen = 'home' | 'capture' | 'orders' | 'slip';
 
 export type SlipViewMode = 'customer' | 'karigar';
 
+export type VoiceLanguage = 'hi' | 'en';
+
 export interface VoiceParseResult {
   customerName?: string;
   garmentType?: string;
@@ -61,6 +63,14 @@ export interface VoiceParseResult {
   measurementUpdates: Partial<Record<MeasurementKey, number>>;
   changedKeys: MeasurementKey[];
   standaloneNumber?: number | null;
-  action?: 'undo' | 'take_photo' | 'confirm';
+  action?:
+    | 'undo'
+    | 'take_photo'
+    | 'confirm'
+    | 'stop_mic'
+    | 'start_mic'
+    | 'save_order'
+    | 'set_language_en'
+    | 'set_language_hi';
   unrecognizedText?: string;
 }
