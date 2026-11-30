@@ -1,6 +1,6 @@
 {
   "name": "SilaiVoice",
-  "description": "Hands-free voice measurement and order assistant for neighborhood tailors, boutiques, and home-based women tailors in India.",
+  "description": "Hands-free voice measurement and order assistant for tailors, boutiques and anyone stitching at home or for themselves. ",
   "requestFramePermissions": [
     "microphone",
     "camera"
