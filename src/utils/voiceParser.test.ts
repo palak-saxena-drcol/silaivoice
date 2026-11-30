@@ -19,6 +19,16 @@ test('parseSpokenNumber converts English & Hindi numbers and spoken fractions', 
   assert.equal(parseSpokenNumber('four hundred twenty'), 420);
   assert.equal(parseSpokenNumber('18.5 inches'), 18.5);
   assert.equal(parseSpokenNumber('sadhe saat'), 7.5);
+  assert.equal(parseSpokenNumber('sade saat'), 7.5);
+  assert.equal(parseSpokenNumber('saade saat'), 7.5);
+  assert.equal(parseSpokenNumber('saadhe saat'), 7.5);
+  assert.equal(parseSpokenNumber('sada saat'), 7.5);
+  assert.equal(parseSpokenNumber('saree saat'), 7.5);
+  assert.equal(parseSpokenNumber('sade 7'), 7.5);
+  assert.equal(parseSpokenNumber('sadhe 7'), 7.5);
+  assert.equal(parseSpokenNumber('sada 7'), 7.5);
+  assert.equal(parseSpokenNumber('saree 7'), 7.5);
+  assert.equal(parseSpokenNumber('saree blouse'), null);
   assert.equal(parseSpokenNumber('sadhe baais'), 22.5);
   assert.equal(parseSpokenNumber('sava saat'), 7.25);
   assert.equal(parseSpokenNumber('paune aath'), 7.75);
@@ -52,6 +62,13 @@ test('parseVoiceInput matches phonetic Indian tailoring keywords across all fiel
   assert.equal(parseVoiceInput('comer 34').measurementUpdates.waist, 34);
 
   assert.equal(parseVoiceInput('gala sadhe saat').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala sade saat').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala sadhe 7').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala sade 7').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala saade 7').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala saadhe 7').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala sada 7').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala saree 7').measurementUpdates.neck, 7.5);
   assert.equal(parseVoiceInput('galla 7').measurementUpdates.neck, 7);
   assert.equal(parseVoiceInput('gola 8').measurementUpdates.neck, 8);
 

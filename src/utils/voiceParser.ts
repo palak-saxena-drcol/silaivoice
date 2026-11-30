@@ -227,15 +227,21 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
     return 2.5;
   }
 
-  if (/\b(?:sadhe|saadhe|sade|saade)\b/.test(text)) {
+  const halfPrefixRegex = /\b(?:sadhe|saadhe|sade|saade|sada|saree)\s+(?=[a-z0-9])/i;
+  let hasPrefixFraction = false;
+
+  if (halfPrefixRegex.test(text)) {
     fraction = 0.5;
-    text = text.replace(/\b(?:sadhe|saadhe|sade|saade)\b/g, '').trim();
-  } else if (/\b(?:sava|sawa)\b/.test(text)) {
+    hasPrefixFraction = true;
+    text = text.replace(/\b(?:sadhe|saadhe|sade|saade|sada|saree)\b/gi, '').trim();
+  } else if (/\b(?:sava|sawa)\s+(?=[a-z0-9])/i.test(text)) {
     fraction = 0.25;
-    text = text.replace(/\b(?:sava|sawa)\b/g, '').trim();
-  } else if (/\b(?:paune|pone)\b/.test(text)) {
+    hasPrefixFraction = true;
+    text = text.replace(/\b(?:sava|sawa)\b/gi, '').trim();
+  } else if (/\b(?:paune|pone)\s+(?=[a-z0-9])/i.test(text)) {
     fraction = -0.25;
-    text = text.replace(/\b(?:paune|pone)\b/g, '').trim();
+    hasPrefixFraction = true;
+    text = text.replace(/\b(?:paune|pone)\b/gi, '').trim();
   } else if (/\b(and\s+)?three\s+quarters?\b/.test(text) || /\b3\/4\b/.test(text)) {
     fraction = 0.75;
     text = text.replace(/\b(and\s+)?three\s+quarters?\b/g, '').replace(/\b3\/4\b/g, '').trim();
@@ -256,6 +262,7 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
   // Handle spoken word numbers like "twenty two", "four hundred twenty", "saat", "baais"
   const tokens = text.split(/\s+/).filter((t) => t && t !== 'and');
   if (tokens.length === 0) {
+    if (hasPrefixFraction) return null;
     return fraction > 0 ? fraction : null;
   }
 
@@ -493,7 +500,7 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
   }
 
   // 7. Measurement extractions (supports English & Hindi words, spoken fractions, and phonetic aliases)
-  const hindiFractionPrefix = '(?:(?:sadhe|saadhe|sade|saade|sava|sawa|paune|pone)\\s+)?';
+  const hindiFractionPrefix = '(?:(?:sadhe|saadhe|sade|saade|sada|saree|sava|sawa|paune|pone)\\s+)?';
   const englishOrHindiWordNum = `(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred|dedh|derh|dhai|dhaai|${HINDI_WORD_PATTERN})`;
   const numberPhraseGroup =
     `(?:${hindiFractionPrefix}\\d+(?:\\.\\d+)?(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?|${hindiFractionPrefix}(?:${englishOrHindiWordNum}(?:[\\s-]+${englishOrHindiWordNum})*)(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?)`;
@@ -501,7 +508,7 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
   for (const { key, aliases } of MEASUREMENT_ALIASES) {
     const aliasGroup = aliases.map((a) => a.replace(/\s+/g, '\\s+')).join('|');
     const regex = new RegExp(
-      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})\\s+(?:to\\s+|is\\s+|as\\s+|at\\s+|ka\\s+|ki\\s+|ke\\s+)?(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|,|$|\\s+))`,
+      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})(?:\\s+|[,:]\\s*)(?:to\\s+|is\\s+|as\\s+|at\\s+|ka\\s+|ki\\s+|ke\\s+)?(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|,|$|\\s+))`,
       'i'
     );
 
