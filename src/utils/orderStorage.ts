@@ -99,6 +99,57 @@ export function saveOrders(orders: TailorOrder[]): void {
   }
 }
 
+export const ACTIVE_DRAFT_STORAGE_KEY = 'silaivoice_active_draft';
+
+export function hasDraftContent(order: TailorOrder | null | undefined): boolean {
+  if (!order) return false;
+  const hasMeasurements =
+    order.measurements &&
+    Object.values(order.measurements).some((v) => typeof v === 'number' && !Number.isNaN(v) && v > 0);
+  if (hasMeasurements) return true;
+  if (order.fabricPhotoUrl) return true;
+  if (order.stitchingNotes && order.stitchingNotes.trim().length > 0) return true;
+  if (order.neckStyle && order.neckStyle.trim().length > 0) return true;
+  if (order.fabricNote && order.fabricNote.trim().length > 0) return true;
+  if (order.priceInr !== undefined && order.priceInr !== null) return true;
+  if (order.customerName.trim() !== '' && order.customerName.trim() !== 'New Customer') return true;
+  if (order.garmentType.trim() !== '' && order.garmentType.trim() !== 'Cotton Kurta') return true;
+  if (order.deliveryDay.trim() !== '' && order.deliveryDay.trim() !== 'Tuesday') return true;
+  return false;
+}
+
+export function loadActiveDraft(): TailorOrder | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TailorOrder;
+    if (!parsed || typeof parsed !== 'object' || !parsed.measurements) return null;
+    return hasDraftContent(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveDraft(draft: TailorOrder): void {
+  try {
+    if (hasDraftContent(draft)) {
+      window.localStorage.setItem(ACTIVE_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    } else {
+      window.localStorage.removeItem(ACTIVE_DRAFT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function clearActiveDraft(): void {
+  try {
+    window.localStorage.removeItem(ACTIVE_DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
 export function generateOrderId(existing: TailorOrder[]): string {
   const nums = existing
     .map((o) => {

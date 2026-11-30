@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AppScreen, TailorOrder } from './types/order';
 import {
+  clearActiveDraft,
   generateOrderId,
+  loadActiveDraft,
   loadOrders,
   saveOrders,
 } from './utils/orderStorage';
+import { findMatchingOrderByVoiceQuery } from './utils/voiceParser';
+import { playMeasurementChime, speakCalmly } from './utils/audioFeedback';
 import { Header } from './components/Header';
 import { HomeDashboard } from './components/HomeDashboard';
 import { VoiceCaptureScreen } from './components/VoiceCaptureScreen';
@@ -27,18 +31,25 @@ function createBlankDraft(orders: TailorOrder[]): TailorOrder {
 
 export default function App() {
   const [orders, setOrders] = useState<TailorOrder[]>(() => loadOrders());
+  const [initialRecoveredDraft] = useState<TailorOrder | null>(() =>
+    typeof window !== 'undefined' ? loadActiveDraft() : null
+  );
+  const [isRecoveredDraft, setIsRecoveredDraft] = useState<boolean>(() =>
+    Boolean(initialRecoveredDraft)
+  );
   const [activeScreen, setActiveScreen] = useState<AppScreen>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') {
+      if (params.get('autostart') === '1' || initialRecoveredDraft) {
         return 'capture';
       }
     }
     return 'home';
   });
   const [draftOrder, setDraftOrder] = useState<TailorOrder>(() =>
-    createBlankDraft(loadOrders())
+    initialRecoveredDraft || createBlankDraft(loadOrders())
   );
+  const [draftResetSeq, setDraftResetSeq] = useState(0);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [autoRunDemo, setAutoRunDemo] = useState(false);
 
@@ -52,13 +63,27 @@ export default function App() {
   );
 
   const handleStartNewOrder = useCallback(() => {
+    clearActiveDraft();
+    setIsRecoveredDraft(false);
     setAutoRunDemo(false);
     setDraftOrder(createBlankDraft(orders));
+    setDraftResetSeq((s) => s + 1);
     setActiveScreen('capture');
   }, [orders]);
 
-  const handleStartDemoOrder = useCallback(() => {
+  const handleStartFreshDraft = useCallback(() => {
+    clearActiveDraft();
+    setIsRecoveredDraft(false);
+    setAutoRunDemo(false);
     setDraftOrder(createBlankDraft(orders));
+    setDraftResetSeq((s) => s + 1);
+  }, [orders]);
+
+  const handleStartDemoOrder = useCallback(() => {
+    clearActiveDraft();
+    setIsRecoveredDraft(false);
+    setDraftOrder(createBlankDraft(orders));
+    setDraftResetSeq((s) => s + 1);
     setAutoRunDemo(true);
     setActiveScreen('capture');
   }, [orders]);
@@ -66,6 +91,8 @@ export default function App() {
   const handleRepeatCustomerOrder = useCallback(
     (sourceOrder: TailorOrder) => {
       const now = new Date().toISOString();
+      clearActiveDraft();
+      setIsRecoveredDraft(false);
       setAutoRunDemo(false);
       setDraftOrder({
         ...sourceOrder,
@@ -75,18 +102,24 @@ export default function App() {
         createdAt: now,
         updatedAt: now,
       });
+      setDraftResetSeq((s) => s + 1);
       setActiveScreen('capture');
     },
     [orders]
   );
 
   const handleEditExistingOrder = useCallback((order: TailorOrder) => {
+    clearActiveDraft();
+    setIsRecoveredDraft(false);
     setAutoRunDemo(false);
     setDraftOrder(order);
+    setDraftResetSeq((s) => s + 1);
     setActiveScreen('capture');
   }, []);
 
   const handleSaveOrder = useCallback((saved: TailorOrder) => {
+    clearActiveDraft();
+    setIsRecoveredDraft(false);
     setOrders((prev) => {
       const exists = prev.some((o) => o.id === saved.id);
       if (exists) {
@@ -120,6 +153,30 @@ export default function App() {
     setActiveScreen('slip');
   }, []);
 
+  const handleVoiceNavigateDashboard = useCallback(() => {
+    setActiveScreen('home');
+    playMeasurementChime();
+    speakCalmly('Dashboard par wapas aa gaye', undefined, { lang: 'hi-IN' });
+  }, []);
+
+  const handleVoiceOpenCustomerOrder = useCallback(
+    (query: string): TailorOrder | null => {
+      const matched = findMatchingOrderByVoiceQuery(orders, query);
+      if (matched) {
+        setSelectedOrderId(matched.id);
+        setActiveScreen('slip');
+        playMeasurementChime();
+        speakCalmly(`${matched.customerName} ka order khol diya hai`, undefined, {
+          lang: 'hi-IN',
+        });
+        return matched;
+      }
+      speakCalmly(`${query} ka koi order nahi mila`, undefined, { lang: 'hi-IN' });
+      return null;
+    },
+    [orders]
+  );
+
   return (
     <div className="min-h-screen bg-[#FAFAF7] text-[#141413]">
       <Header
@@ -143,17 +200,22 @@ export default function App() {
           onOpenSavedOrders={() => setActiveScreen('orders')}
           onOpenOrderSlip={handleOpenOrderSlip}
           onRepeatCustomerOrder={handleRepeatCustomerOrder}
+          onVoiceOpenCustomerOrder={handleVoiceOpenCustomerOrder}
         />
       )}
 
       {activeScreen === 'capture' && (
         <VoiceCaptureScreen
-          key={draftOrder.id}
+          key={`${draftOrder.id}-${draftResetSeq}`}
           initialDraft={draftOrder}
+          isRecoveredDraft={isRecoveredDraft}
           autoRunDemo={autoRunDemo}
           onDemoConsumed={() => setAutoRunDemo(false)}
+          onStartFreshDraft={handleStartFreshDraft}
           onSaveOrder={handleSaveOrder}
           onCancel={() => setActiveScreen('home')}
+          onVoiceNavigateDashboard={handleVoiceNavigateDashboard}
+          onVoiceOpenCustomerOrder={handleVoiceOpenCustomerOrder}
         />
       )}
 

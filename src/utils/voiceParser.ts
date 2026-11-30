@@ -3,6 +3,7 @@ import type {
   MeasurementKey,
   MeasurementMeta,
   Measurements,
+  TailorOrder,
   VoiceLanguage,
   VoiceParseResult,
 } from '../types/order';
@@ -213,6 +214,7 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
 
   let text = rawPhrase
     .toLowerCase()
+    .replace(/\b(\d{1,3})\s*:\s*30\b/g, '$1.5')
     .replace(/inches|inch|in\b/g, ' ')
     .replace(/-/g, ' ')
     .replace(/\s+/g, ' ')
@@ -220,7 +222,7 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
 
   let fraction = 0;
 
-  // Hindi fraction prefixes: sadhe / saadhe (+0.5), sava / sawa (+0.25), paune (-0.25), dhai (2.5), dedh (1.5)
+  // Hindi fraction prefixes: sadhe / saadhe (+0.5), sava / sawa (+0.25), paune / pone / pauna (-0.25), dhai (2.5), dedh (1.5)
   if (/^\s*(?:dedh|derh)\b/.test(text)) {
     return 1.5;
   }
@@ -239,10 +241,10 @@ export function parseSpokenNumber(rawPhrase: string): number | null {
     fraction = 0.25;
     hasPrefixFraction = true;
     text = text.replace(/\b(?:sava|sawa)\b/gi, '').trim();
-  } else if (/\b(?:paune|pone)\s+(?=[a-z0-9])/i.test(text)) {
+  } else if (/\b(?:paune|pone|pauna)\s+(?=[a-z0-9])/i.test(text)) {
     fraction = -0.25;
     hasPrefixFraction = true;
-    text = text.replace(/\b(?:paune|pone)\b/gi, '').trim();
+    text = text.replace(/\b(?:paune|pone|pauna)\b/gi, '').trim();
   } else if (/\b(and\s+)?three\s+quarters?\b/.test(text) || /\b3\/4\b/.test(text)) {
     fraction = 0.75;
     text = text.replace(/\b(and\s+)?three\s+quarters?\b/g, '').replace(/\b3\/4\b/g, '').trim();
@@ -353,7 +355,7 @@ const FABRIC_WORDS = [
 export const MEASUREMENT_ALIASES: Array<{ key: MeasurementKey; aliases: string[] }> = [
   {
     key: 'length',
-    aliases: ['length', 'lambai', 'lamba', 'lambi', 'kurta length', 'suit length'],
+    aliases: ['length', 'lambai', 'lumbai', 'lamba', 'lambi', 'kurta length', 'suit length'],
   },
   {
     key: 'shoulder',
@@ -361,11 +363,11 @@ export const MEASUREMENT_ALIASES: Array<{ key: MeasurementKey; aliases: string[]
   },
   {
     key: 'sleeve',
-    aliases: ['sleeve', 'sleeves', 'asteen', 'astin', 'austin', 'baju', 'baaju', 'bazu'],
+    aliases: ['sleeve', 'sleeves', 'asteen', 'astin', 'austin', 'aasteen', 'baju', 'baaju', 'bazu'],
   },
   {
     key: 'chest',
-    aliases: ['chest', 'bust', 'seena', 'sina', 'cena', 'sheena', 'chhati', 'chati'],
+    aliases: ['chest', 'bust', 'seena', 'sina', 'cena', 'sheena', 'chhati', 'chati', 'chhatti'],
   },
   {
     key: 'waist',
@@ -373,15 +375,15 @@ export const MEASUREMENT_ALIASES: Array<{ key: MeasurementKey; aliases: string[]
   },
   {
     key: 'hip',
-    aliases: ['hip', 'hips', 'seat'],
+    aliases: ['hip', 'hips', 'seat', 'seet'],
   },
   {
     key: 'armhole',
-    aliases: ['armhole', 'arm hole', 'modha', 'muddha', 'mudda'],
+    aliases: ['armhole', 'arm hole', 'modha', 'muddha', 'mudda', 'mudha'],
   },
   {
     key: 'bottom',
-    aliases: ['bottom', 'mohri', 'pancha', 'hem'],
+    aliases: ['bottom', 'mohri', 'mori', 'pancha', 'paicha', 'poncha', 'hem'],
   },
   {
     key: 'neck',
@@ -398,6 +400,402 @@ function titleCase(str: string): string {
 }
 
 const HINDI_WORD_PATTERN = Object.keys(HINDI_NUMBERS).join('|');
+
+const NON_CUSTOMER_COMMAND_SUBJECTS =
+  /^(?:camera|photo|tasveer|fabric\s+photo|cloth\s+photo|kapde\s+ki\s+photo|click\s+photo|mic|mike|dashboard|home|english|angrezi|hindi|language|bhasha|save|order|it|neck|collar|sleeve|length|chest|shoulder|waist|hip|armhole|bottom|kurta|suit|blouse)$/i;
+
+const SINGLE_LETTER_HOMOPHONES: Record<string, string> = {
+  be: 'b',
+  bee: 'b',
+  see: 'c',
+  sea: 'c',
+  dee: 'd',
+  ee: 'e',
+  gee: 'g',
+  ji: 'g',
+  jay: 'j',
+  kay: 'k',
+  ke: 'k',
+  pee: 'p',
+  queue: 'q',
+  are: 'r',
+  tea: 't',
+  tee: 't',
+  you: 'u',
+  why: 'y',
+};
+
+export function normalizeCustomerHomophones(text: string): string {
+  const cleaned = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.,!?]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  return cleaned
+    .split(' ')
+    .map((token) => SINGLE_LETTER_HOMOPHONES[token] ?? token)
+    .join(' ');
+}
+
+export function parseNavigationCommand(
+  rawTranscript: string
+): Pick<VoiceParseResult, 'action' | 'targetCustomerQuery'> | null {
+  const cleaned = rawTranscript.trim().replace(/[.,!?]+$/g, '');
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+
+  // 1. Navigate back to Dashboard
+  if (
+    /\b(?:peeche\s+jao|piche\s+jao|peeche\s+chalo|piche\s+chalo|back\s+jao|go\s+back|wapas\s+jao|dashboard\s+jao|dashboard\s+kholo|dashboard\s+open|home\s+jao)\b/i.test(
+      lower
+    )
+  ) {
+    return { action: 'navigate_dashboard' };
+  }
+
+  // 2. Open Customer Order ("customer [name] open karo", "[name] ka order kholo", "[name] open karo")
+  const patterns: RegExp[] = [
+    /^(?:please\s+)?(.+?)\s+(?:ka|ki|ke)\s+order\s+(?:kholo|khol\s+do|open\s+karo|open\s+kar\s+do|open|dikhao)$/i,
+    /^(?:please\s+)?(.+?)\s+order\s+(?:kholo|khol\s+do|open\s+karo|open\s+kar\s+do|open|dikhao)$/i,
+    /^(?:please\s+)?(.+?)\s+(?:open\s+karo|open\s+kar\s+do|kholo|khol\s+do)$/i,
+    /^(?:please\s+)?(?:open|kholo)\s+(?:order\s+(?:of|for)\s+)?(.+?)(?:\s+order)?$/i,
+  ];
+
+  for (const pattern of patterns) {
+    const match = cleaned.match(pattern);
+    if (match && match[1]) {
+      const candidate = match[1]
+        .trim()
+        .replace(/^(?:please|bhai|ji)\s+/i, '')
+        .replace(/[.,!?]+$/g, '')
+        .trim();
+
+      if (candidate && !NON_CUSTOMER_COMMAND_SUBJECTS.test(candidate)) {
+        return {
+          action: 'open_customer',
+          targetCustomerQuery: candidate,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function findMatchingOrderByVoiceQuery(
+  orders: TailorOrder[],
+  rawQuery: string
+): TailorOrder | null {
+  const q = rawQuery.trim().toLowerCase().replace(/[.,!?]+$/g, '');
+  if (!q || orders.length === 0) return null;
+
+  const stripped = q.replace(/^(?:customer|client)\s+/i, '').trim();
+  const normQ = normalizeCustomerHomophones(q);
+  const normStripped = normalizeCustomerHomophones(stripped);
+
+  const queryVariants = Array.from(
+    new Set([q, stripped, normQ, normStripped].filter(Boolean))
+  );
+
+  // 1. Exact full customerName or ID match (raw query variants prioritized before normalized)
+  for (const variant of queryVariants) {
+    const exact = orders.find((o) => {
+      const nameLower = o.customerName.trim().toLowerCase();
+      const nameNorm = normalizeCustomerHomophones(o.customerName);
+      return (
+        nameLower === variant ||
+        nameNorm === variant ||
+        o.id.toLowerCase() === variant
+      );
+    });
+    if (exact) return exact;
+  }
+
+  // 2. Word-boundary match on customerName (supports single-letter names like "b" -> "Customer B")
+  for (const variant of queryVariants) {
+    const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordRegex = new RegExp(`\\b${escaped}\\b`, 'i');
+    const wordMatch = orders.find(
+      (o) =>
+        wordRegex.test(o.customerName) ||
+        wordRegex.test(normalizeCustomerHomophones(o.customerName))
+    );
+    if (wordMatch) return wordMatch;
+  }
+
+  // 3. Substring match for multi-character queries
+  for (const variant of queryVariants) {
+    if (variant.length < 2) continue;
+    const subMatch = orders.find((o) => {
+      const nameLower = o.customerName.toLowerCase();
+      const nameNorm = normalizeCustomerHomophones(o.customerName);
+      const garmentLower = o.garmentType.toLowerCase();
+      return (
+        nameLower.includes(variant) ||
+        nameNorm.includes(variant) ||
+        garmentLower.includes(variant)
+      );
+    });
+    if (subMatch) return subMatch;
+  }
+
+  return null;
+}
+
+export function doesOrderMatchSearchQuery(
+  order: TailorOrder,
+  rawQuery: string
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+
+  // 1. Direct substring match across customer, garment, order ID, fabric note, and delivery day
+  if (
+    order.customerName.toLowerCase().includes(q) ||
+    order.garmentType.toLowerCase().includes(q) ||
+    order.id.toLowerCase().includes(q) ||
+    (order.fabricNote && order.fabricNote.toLowerCase().includes(q)) ||
+    order.deliveryDay.toLowerCase().includes(q)
+  ) {
+    return true;
+  }
+
+  // 2. Phonetic single-letter homophone matching on customer name
+  const normQ = normalizeCustomerHomophones(q);
+  if (!normQ) return false;
+
+  const normCustomerName = normalizeCustomerHomophones(order.customerName);
+  const strippedNormQ = normQ.replace(/^(?:customer|client)\s+/i, '').trim();
+
+  if (normQ.length === 1) {
+    const letterRegex = new RegExp(
+      `\\b${normQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+      'i'
+    );
+    return letterRegex.test(normCustomerName);
+  }
+
+  if (normCustomerName.includes(normQ)) {
+    return true;
+  }
+
+  if (strippedNormQ.length === 1) {
+    const letterRegex = new RegExp(
+      `\\b${strippedNormQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
+      'i'
+    );
+    return letterRegex.test(normCustomerName);
+  }
+
+  if (strippedNormQ.length >= 2 && normCustomerName.includes(strippedNormQ)) {
+    return true;
+  }
+
+  return false;
+}
+
+const WEEKDAY_ALIASES: Array<{ pattern: RegExp; day: string }> = [
+  { pattern: /\b(?:monday|mon|somwar|somvar)\b/i, day: 'Monday' },
+  { pattern: /\b(?:tuesday|tue|tues|mangalwar|mangalvar)\b/i, day: 'Tuesday' },
+  { pattern: /\b(?:wednesday|wed|budhwar|budhvar)\b/i, day: 'Wednesday' },
+  { pattern: /\b(?:thursday|thu|thurs|guruwar|guruvar|veerwar|brihaspatiwar)\b/i, day: 'Thursday' },
+  { pattern: /\b(?:friday|fri|shukrawar|shukravar)\b/i, day: 'Friday' },
+  { pattern: /\b(?:saturday|sat|shaniwar|shanivar)\b/i, day: 'Saturday' },
+  { pattern: /\b(?:sunday|sun|raviwar|ravivar|itwar)\b/i, day: 'Sunday' },
+];
+
+const DASHBOARD_GARMENT_TERMS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bfestive\s+suit\b/i, label: 'Festive Suit' },
+  { pattern: /\bcotton\s+kurta\b/i, label: 'Cotton Kurta' },
+  { pattern: /\bsalwar\s+suit\b/i, label: 'Salwar Suit' },
+  { pattern: /\banarkali(?:\s+suit)?\b/i, label: 'Anarkali Suit' },
+  { pattern: /\bpalazzo\s+set\b/i, label: 'Palazzo Set' },
+  { pattern: /\bchuridar(?:\s+suit)?\b/i, label: 'Churidar' },
+  { pattern: /\blehenga\s+blouse\b/i, label: 'Lehenga Blouse' },
+  { pattern: /\bsaree\s+blouse\b/i, label: 'Saree Blouse' },
+  { pattern: /\blinen\s+kurta\b/i, label: 'Linen Kurta' },
+  { pattern: /\bsilk\s+suit\b/i, label: 'Silk Suit' },
+  { pattern: /\bbanarasi\s+suit\b/i, label: 'Banarasi Suit' },
+  { pattern: /\bblouse\b/i, label: 'Blouse' },
+  { pattern: /\bkurta\b/i, label: 'Kurta' },
+  { pattern: /\bkurti\b/i, label: 'Kurti' },
+  { pattern: /\bsuit\b/i, label: 'Suit' },
+  { pattern: /\bsherwani\b/i, label: 'Sherwani' },
+  { pattern: /\blehenga\b/i, label: 'Lehenga' },
+  { pattern: /\bpalazzo\b/i, label: 'Palazzo' },
+  { pattern: /\bpant\b/i, label: 'Pant' },
+  { pattern: /\bshirt\b/i, label: 'Shirt' },
+];
+
+export type DashboardVoiceIntent =
+  | {
+      type: 'delivery_day';
+      deliveryDay: string;
+      wantsOpen: boolean;
+    }
+  | {
+      type: 'garment';
+      garmentQuery: string;
+      wantsOpen: boolean;
+    }
+  | {
+      type: 'open_customer';
+      customerQuery: string;
+    }
+  | {
+      type: 'navigate_dashboard';
+    }
+  | {
+      type: 'search_fallback';
+      query: string;
+    };
+
+export function findOrdersByGarmentQuery(
+  orders: TailorOrder[],
+  garmentQuery: string
+): TailorOrder[] {
+  const q = garmentQuery.trim().toLowerCase();
+  if (!q) return [];
+  return orders.filter((order) => {
+    const garment = order.garmentType.toLowerCase();
+    const combined = `${order.fabricNote || ''} ${order.garmentType}`.toLowerCase();
+    return garment.includes(q) || combined.includes(q);
+  });
+}
+
+export function findOrdersByDeliveryDay(
+  orders: TailorOrder[],
+  deliveryDay: string
+): TailorOrder[] {
+  const dayLower = deliveryDay.trim().toLowerCase();
+  if (!dayLower) return [];
+  return orders.filter((order) => {
+    const orderDay = order.deliveryDay.toLowerCase();
+    return (
+      orderDay === dayLower ||
+      orderDay.includes(dayLower) ||
+      WEEKDAY_ALIASES.some(
+        (entry) => entry.day.toLowerCase() === dayLower && entry.pattern.test(orderDay)
+      )
+    );
+  });
+}
+
+export function buildDeliveryDaySpokenSummary(
+  deliveryDay: string,
+  matchingOrders: TailorOrder[]
+): string {
+  if (matchingOrders.length === 0) {
+    return `${deliveryDay} ko koi delivery order nahi mila`;
+  }
+
+  if (matchingOrders.length === 1) {
+    const o = matchingOrders[0];
+    const pricePart =
+      o.priceInr !== undefined ? `, price ${o.priceInr} rupees` : '';
+    return `${deliveryDay} ko ${o.customerName} ka ${o.garmentType} delivery hai${pricePart}`;
+  }
+
+  const items = matchingOrders.map((o) => {
+    const pricePart =
+      o.priceInr !== undefined ? `, price ${o.priceInr} rupees` : '';
+    return `${o.customerName} ka ${o.garmentType}${pricePart}`;
+  });
+  return `${deliveryDay} ko ${matchingOrders.length} deliveries hain: ${items.join('. ')}`;
+}
+
+export function parseDashboardVoiceCommand(
+  rawTranscript: string
+): DashboardVoiceIntent | null {
+  const cleaned = rawTranscript.trim().replace(/[.,!?]+$/g, '');
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+
+  // 1. Explicit customer mention ("Customer B open karo", "Customer be kholo", "Customer B")
+  if (/\b(?:customer|client)\b/i.test(lower)) {
+    const navCmd = parseNavigationCommand(cleaned);
+    if (navCmd?.action === 'open_customer' && navCmd.targetCustomerQuery) {
+      return {
+        type: 'open_customer',
+        customerQuery: navCmd.targetCustomerQuery,
+      };
+    }
+
+    const customerStripped = cleaned
+      .replace(/^(?:please|bhai|ji)\s+/i, '')
+      .replace(
+        /\s+(?:ka|ki|ke)?\s*(?:order\s+)?(?:open\s+karo|open\s+kar\s+do|kholo|khol\s+do|dikhao|batao|open)$/i,
+        ''
+      )
+      .trim();
+    if (customerStripped) {
+      return {
+        type: 'open_customer',
+        customerQuery: customerStripped,
+      };
+    }
+  }
+
+  // 2. Delivery day query or open ("Tuesday ko jo delivery hai uske price aur sab batao", "Tuesday delivery open karo")
+  for (const { pattern, day } of WEEKDAY_ALIASES) {
+    if (pattern.test(lower)) {
+      const wantsOpen = /\b(?:open|kholo|khol\s+do)\b/i.test(lower);
+      return {
+        type: 'delivery_day',
+        deliveryDay: day,
+        wantsOpen,
+      };
+    }
+  }
+
+  // 3. Garment / dress type open or filter ("Festive suit wala open karo", "Cotton kurta kholo", "Blouse dikhao")
+  for (const { pattern, label } of DASHBOARD_GARMENT_TERMS) {
+    if (pattern.test(lower)) {
+      const wantsOpen = /\b(?:open|kholo|khol\s+do)\b/i.test(lower);
+      return {
+        type: 'garment',
+        garmentQuery: label,
+        wantsOpen,
+      };
+    }
+  }
+
+  // 4. Customer open commands without explicit "customer" word ("Meera ka order open karo", "be ka order kholo", "Meera dikhao")
+  const navCmd = parseNavigationCommand(cleaned);
+  if (navCmd?.action === 'navigate_dashboard') {
+    return { type: 'navigate_dashboard' };
+  }
+  if (navCmd?.action === 'open_customer' && navCmd.targetCustomerQuery) {
+    return {
+      type: 'open_customer',
+      customerQuery: navCmd.targetCustomerQuery,
+    };
+  }
+
+  const dikhaoMatch = cleaned.match(
+    /^(?:please\s+)?(.+?)(?:\s+(?:ka|ki|ke)\s+order)?\s+(?:dikhao|batao|open)$/i
+  );
+  if (dikhaoMatch && dikhaoMatch[1]) {
+    const candidate = dikhaoMatch[1]
+      .trim()
+      .replace(/^(?:please|bhai)\s+/i, '')
+      .trim();
+    if (candidate && !NON_CUSTOMER_COMMAND_SUBJECTS.test(candidate)) {
+      return {
+        type: 'open_customer',
+        customerQuery: candidate,
+      };
+    }
+  }
+
+  return {
+    type: 'search_fallback',
+    query: cleaned,
+  };
+}
 
 function detectVoiceCommand(lower: string): VoiceParseResult['action'] | undefined {
   const hasWord = (pattern: RegExp) => pattern.test(lower);
@@ -490,7 +888,17 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
 
   const lower = cleaned.toLowerCase();
 
-  // 1. Check flexible natural hands-free voice control commands first
+  // 1. Check hands-free navigation commands FIRST before measurements or other commands
+  const navCommand = parseNavigationCommand(cleaned);
+  if (navCommand) {
+    result.action = navCommand.action;
+    if (navCommand.targetCustomerQuery) {
+      result.targetCustomerQuery = navCommand.targetCustomerQuery;
+    }
+    return result;
+  }
+
+  // 2. Check flexible natural hands-free voice control commands
   const detectedAction = detectVoiceCommand(lower);
   if (detectedAction) {
     result.action = detectedAction;
@@ -568,22 +976,24 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
     result.priceInr = parseInt(priceMatch[1], 10);
   }
 
-  // 7. Measurement extractions (supports English & Hindi words, spoken fractions, Hinglish edit connectors, and phonetic aliases)
-  const hindiFractionPrefix = '(?:(?:sadhe|saadhe|sade|saade|sada|saree|sava|sawa|paune|pone)\\s+)?';
+  // 7. Measurement extractions (supports English & Hindi words, X:30 time mishearings, spoken fractions, Hinglish edit connectors, and phonetic aliases)
+  const lowerForMeasurements = lower.replace(/\b(\d{1,3})\s*:\s*30\b/g, '$1.5');
+  const hindiFractionPrefix =
+    '(?:(?:sadhe|saadhe|sade|saade|sada|saree|sava|sawa|paune|pone|pauna)\\s+)?';
   const englishOrHindiWordNum = `(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|hundred|dedh|derh|dhai|dhaai|${HINDI_WORD_PATTERN})`;
   const numberPhraseGroup =
     `(?:${hindiFractionPrefix}\\d+(?:\\.\\d+)?(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?|${hindiFractionPrefix}(?:${englishOrHindiWordNum}(?:[\\s-]+${englishOrHindiWordNum})*)(?:\\s+(?:and\\s+)?(?:a\\s+)?(?:half|quarter|three\\s+quarters?))?)`;
   const connectorWords =
-    '(?:change|badal|update|edit|set|make|karke|krke|kar|karo|kardo|do|ke|ka|ki|ko|me|mein|to|is|as|at|into|for|equals?)';
+    '(?:change|badal|update|edit|set|make|size|naap|measurement|rakho|rakh|likho|likh|daalo|dal|bharo|karke|krke|kar|karo|kardo|do|ke|ka|ki|ko|me|mein|to|is|as|at|into|for|equals?)';
 
   for (const { key, aliases } of MEASUREMENT_ALIASES) {
     const aliasGroup = aliases.map((a) => a.replace(/\s+/g, '\\s+')).join('|');
     const regex = new RegExp(
-      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+)?(?:${aliasGroup})(?:\\s+|[,:]\\s*)(?:${connectorWords}\\s+){0,5}(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|karo|kar|kardo|,|$|\\s+))`,
+      `\\b(?:change\\s+|update\\s+|set\\s+|make\\s+|add\\s+|fill\\s+)?(?:${aliasGroup})(?:\\s+|[,:]\\s*)(?:${connectorWords}\\s+){0,5}(${numberPhraseGroup})(?=\\s*(?:inches|inch|in\\b|karo|kar|kardo|[,.;!?"]|$|\\s+))`,
       'i'
     );
 
-    const match = lower.match(regex);
+    const match = lowerForMeasurements.match(regex);
     if (match && match[1]) {
       const parsedVal = parseSpokenNumber(match[1]);
       if (parsedVal !== null && !Number.isNaN(parsedVal) && parsedVal > 0) {
@@ -609,7 +1019,9 @@ export function parseVoiceInput(rawTranscript: string): VoiceParseResult {
       result.standaloneNumber = directParsed;
     } else {
       // Also check if a single number appears inside a short stray utterance without field name
-      const embeddedNumber = lower.match(new RegExp(`\\b(${numberPhraseGroup})\\b`, 'i'));
+      const embeddedNumber = lowerForMeasurements.match(
+        new RegExp(`\\b(${numberPhraseGroup})\\b`, 'i')
+      );
       if (embeddedNumber && embeddedNumber[1]) {
         const parsedEmbedded = parseSpokenNumber(embeddedNumber[1]);
         if (parsedEmbedded !== null && parsedEmbedded > 0) {

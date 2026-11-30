@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookmarkCheck,
   CheckCircle2,
   Mic,
+  MicOff,
   Play,
   RotateCcw,
   Scissors,
@@ -11,7 +12,18 @@ import {
   X,
 } from 'lucide-react';
 import type { TailorOrder } from '../types/order';
-import { MEASUREMENT_FIELDS } from '../utils/voiceParser';
+import {
+  buildDeliveryDaySpokenSummary,
+  doesOrderMatchSearchQuery,
+  findMatchingOrderByVoiceQuery,
+  findOrdersByDeliveryDay,
+  findOrdersByGarmentQuery,
+  MEASUREMENT_FIELDS,
+  parseDashboardVoiceCommand,
+  parseNavigationCommand,
+  shouldAcceptTranscript,
+} from '../utils/voiceParser';
+import { playMeasurementChime, speakCalmly } from '../utils/audioFeedback';
 
 interface HomeDashboardProps {
   orders: TailorOrder[];
@@ -20,6 +32,36 @@ interface HomeDashboardProps {
   onOpenSavedOrders: () => void;
   onOpenOrderSlip: (orderId: string) => void;
   onRepeatCustomerOrder: (order: TailorOrder) => void;
+  onVoiceOpenCustomerOrder?: (query: string) => TailorOrder | null;
+}
+
+interface DashboardSpeechRecAlternative {
+  transcript: string;
+  confidence?: number;
+}
+
+interface DashboardSpeechRecResult {
+  isFinal: boolean;
+  0: DashboardSpeechRecAlternative;
+}
+
+interface DashboardSpeechRecEvent {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: DashboardSpeechRecResult;
+  };
+}
+
+interface DashboardSpeechRec {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: DashboardSpeechRecEvent) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
 }
 
 export function HomeDashboard({
@@ -29,66 +71,430 @@ export function HomeDashboard({
   onOpenSavedOrders,
   onOpenOrderSlip,
   onRepeatCustomerOrder,
+  onVoiceOpenCustomerOrder,
 }: HomeDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeVoiceMode, setActiveVoiceMode] = useState<'search' | 'global' | null>(null);
+  const [voiceSearchStatus, setVoiceSearchStatus] = useState<string | null>(null);
+  const [globalVoiceStatus, setGlobalVoiceStatus] = useState<string | null>(null);
+  const recognitionRef = useRef<DashboardSpeechRec | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const voiceModeRef = useRef<'search' | 'global' | null>(null);
+
+  const isVoiceSearching = activeVoiceMode === 'search';
+  const isGlobalVoiceListening = activeVoiceMode === 'global';
+
+  const stopDashboardVoice = useCallback(() => {
+    voiceModeRef.current = null;
+    setActiveVoiceMode(null);
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      mediaStreamRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore
+      }
+      recognitionRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopDashboardVoice();
+    };
+  }, [stopDashboardVoice]);
+
+  const handleGlobalDashboardUtterance = useCallback(
+    (cleanFinal: string, confidence?: number) => {
+      const intent = parseDashboardVoiceCommand(cleanFinal);
+      if (!intent) return;
+
+      if (intent.type === 'search_fallback' && !shouldAcceptTranscript(cleanFinal, confidence)) {
+        return;
+      }
+
+      stopDashboardVoice();
+
+      if (intent.type === 'delivery_day') {
+        const matching = findOrdersByDeliveryDay(orders, intent.deliveryDay);
+        const summary = buildDeliveryDaySpokenSummary(intent.deliveryDay, matching);
+        playMeasurementChime();
+        speakCalmly(summary, undefined, { lang: 'hi-IN' });
+        setGlobalVoiceStatus(summary);
+
+        if (matching.length === 1 || (matching.length > 1 && intent.wantsOpen)) {
+          onOpenOrderSlip(matching[0].id);
+        } else if (matching.length > 1) {
+          setSearchQuery(intent.deliveryDay);
+        }
+        return;
+      }
+
+      if (intent.type === 'garment') {
+        const matching = findOrdersByGarmentQuery(orders, intent.garmentQuery);
+        if (matching.length === 0) {
+          const msg = `${intent.garmentQuery} ka koi order nahi mila`;
+          setGlobalVoiceStatus(msg);
+          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          return;
+        }
+        if (matching.length === 1) {
+          const order = matching[0];
+          const msg = `${order.customerName} ka ${order.garmentType} order khol diya hai`;
+          playMeasurementChime();
+          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          setGlobalVoiceStatus(msg);
+          onOpenOrderSlip(order.id);
+          return;
+        }
+        setSearchQuery(intent.garmentQuery);
+        const msg = `${intent.garmentQuery} ke ${matching.length} orders mile hain`;
+        setGlobalVoiceStatus(msg);
+        playMeasurementChime();
+        speakCalmly(msg, undefined, { lang: 'hi-IN' });
+        return;
+      }
+
+      if (intent.type === 'open_customer') {
+        const matched = findMatchingOrderByVoiceQuery(orders, intent.customerQuery);
+        if (matched) {
+          const msg = `${matched.customerName} ka order khol diya hai`;
+          playMeasurementChime();
+          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          setGlobalVoiceStatus(msg);
+          onOpenOrderSlip(matched.id);
+        } else {
+          const msg = `${intent.customerQuery} ka koi order nahi mila`;
+          setGlobalVoiceStatus(msg);
+          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+        }
+        return;
+      }
+
+      if (intent.type === 'navigate_dashboard') {
+        setSearchQuery('');
+        const msg = 'Dashboard par wapas aa gaye';
+        setGlobalVoiceStatus(msg);
+        playMeasurementChime();
+        speakCalmly(msg, undefined, { lang: 'hi-IN' });
+        return;
+      }
+
+      // Search fallback
+      const matches = orders.filter((o) => doesOrderMatchSearchQuery(o, intent.query));
+      setSearchQuery(intent.query);
+      const msg =
+        matches.length === 0
+          ? `${intent.query} ka koi order nahi mila`
+          : `${intent.query} ke ${matches.length} ${matches.length === 1 ? 'order mila' : 'orders mile'}`;
+      setGlobalVoiceStatus(msg);
+      playMeasurementChime();
+      speakCalmly(msg, undefined, { lang: 'hi-IN' });
+    },
+    [onOpenOrderSlip, orders, stopDashboardVoice]
+  );
+
+  const startDashboardVoice = useCallback(
+    (mode: 'search' | 'global') => {
+      const setStatus = mode === 'global' ? setGlobalVoiceStatus : setVoiceSearchStatus;
+
+      if (activeVoiceMode === mode) {
+        stopDashboardVoice();
+        setStatus(null);
+        return;
+      }
+
+      if (activeVoiceMode) {
+        stopDashboardVoice();
+      }
+
+      const SpeechRec =
+        (window as unknown as { SpeechRecognition?: new () => DashboardSpeechRec })
+          .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: new () => DashboardSpeechRec })
+          .webkitSpeechRecognition;
+
+      if (!SpeechRec) {
+        setStatus('Voice recognition is unavailable in this browser.');
+        return;
+      }
+
+      try {
+        const recognition = new SpeechRec();
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.lang = 'en-IN';
+
+        recognition.onresult = (event: DashboardSpeechRecEvent) => {
+          let interim = '';
+          let finalTranscript = '';
+          let finalConfidence: number | undefined;
+
+          for (let i = event.resultIndex; i < event.results.length; i += 1) {
+            const res = event.results[i];
+            const text = res[0]?.transcript ?? '';
+            if (res.isFinal) {
+              finalTranscript += `${text} `;
+              finalConfidence = res[0]?.confidence;
+            } else {
+              interim += text;
+            }
+          }
+
+          if (interim.trim()) {
+            setStatus(`Listening: "${interim.trim()}"`);
+          }
+
+          const cleanFinal = finalTranscript.trim().replace(/[.,!?]+$/g, '');
+          if (!cleanFinal) return;
+
+          if (voiceModeRef.current === 'global') {
+            handleGlobalDashboardUtterance(cleanFinal, finalConfidence);
+            return;
+          }
+
+          if (!shouldAcceptTranscript(cleanFinal, finalConfidence)) {
+            return;
+          }
+
+          // Check navigation commands BEFORE treating search speech as search text
+          const navCmd = parseNavigationCommand(cleanFinal);
+          if (navCmd?.action === 'navigate_dashboard') {
+            stopDashboardVoice();
+            setSearchQuery('');
+            setVoiceSearchStatus('Dashboard par wapas aa gaye.');
+            playMeasurementChime();
+            speakCalmly('Dashboard par wapas aa gaye', undefined, { lang: 'hi-IN' });
+            return;
+          }
+          if (navCmd?.action === 'open_customer' && navCmd.targetCustomerQuery) {
+            stopDashboardVoice();
+            const matched = onVoiceOpenCustomerOrder?.(navCmd.targetCustomerQuery);
+            if (!matched) {
+              setSearchQuery(navCmd.targetCustomerQuery);
+              setVoiceSearchStatus(`"${navCmd.targetCustomerQuery}" ka koi order nahi mila.`);
+            }
+            return;
+          }
+
+          setSearchQuery(cleanFinal);
+          setVoiceSearchStatus(`Filtered by voice: "${cleanFinal}"`);
+          stopDashboardVoice();
+        };
+
+        recognition.onerror = (event: { error: string }) => {
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            setStatus('Microphone permission denied.');
+          } else if (event.error !== 'no-speech') {
+            setStatus(`Voice notice: ${event.error}`);
+          }
+          stopDashboardVoice();
+        };
+
+        recognition.onend = () => {
+          voiceModeRef.current = null;
+          setActiveVoiceMode(null);
+          recognitionRef.current = null;
+          if (mediaStreamRef.current) {
+            mediaStreamRef.current.getTracks().forEach((t) => {
+              try {
+                t.stop();
+              } catch {
+                // Ignore
+              }
+            });
+            mediaStreamRef.current = null;
+          }
+        };
+
+        recognitionRef.current = recognition;
+        voiceModeRef.current = mode;
+        setActiveVoiceMode(mode);
+        setStatus(
+          mode === 'global'
+            ? 'Listening... speak customer name, garment, or delivery day'
+            : 'Listening... say customer name, garment, or "Customer A open karo"'
+        );
+
+        if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+          void navigator.mediaDevices
+            .getUserMedia({
+              audio: {
+                noiseSuppression: true,
+                echoCancellation: true,
+                autoGainControl: true,
+              },
+            })
+            .then((stream) => {
+              mediaStreamRef.current = stream;
+            })
+            .catch(() => {
+              // Fall back cleanly to SpeechRecognition audio capture
+            });
+        }
+
+        recognition.start();
+      } catch {
+        stopDashboardVoice();
+        setStatus('Could not start voice recognition.');
+      }
+    },
+    [
+      activeVoiceMode,
+      handleGlobalDashboardUtterance,
+      onVoiceOpenCustomerOrder,
+      stopDashboardVoice,
+    ]
+  );
+
+  const handleToggleVoiceSearch = useCallback(() => {
+    startDashboardVoice('search');
+  }, [startDashboardVoice]);
+
+  const handleToggleGlobalVoice = useCallback(() => {
+    startDashboardVoice('global');
+  }, [startDashboardVoice]);
 
   const filteredOrders = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return orders;
-    return orders.filter(
-      (order) =>
-        order.customerName.toLowerCase().includes(q) ||
-        order.garmentType.toLowerCase().includes(q) ||
-        order.id.toLowerCase().includes(q) ||
-        (order.fabricNote && order.fabricNote.toLowerCase().includes(q)) ||
-        order.deliveryDay.toLowerCase().includes(q)
-    );
+    if (!searchQuery.trim()) return orders;
+    return orders.filter((order) => doesOrderMatchSearchQuery(order, searchQuery));
   }, [orders, searchQuery]);
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-6">
-      {/* Top Status Bar: Offline Ready + 1-Second Quick Search */}
+      {/* Top Status Bar, Quick Search & Global Dashboard Voice Assistant */}
       <section
         aria-label="Status and quick customer lookup"
-        className="bg-white border border-[#E2E0D8] rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
+        className="bg-white border border-[#E2E0D8] rounded-2xl p-4 sm:p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-semibold">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-            <span>Offline Ready (Local Cache)</span>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              <span>Offline Ready (Local Cache)</span>
+            </div>
+            <span className="text-sm text-[#57564F]">
+              Zero internet or API keys needed · Instant device save
+            </span>
           </div>
-          <span className="text-sm text-[#57564F]">
-            Zero internet or API keys needed · Instant device save
-          </span>
+
+          {/* Quick Search Bar with Voice Search Mic */}
+          <div className="w-full lg:w-96 space-y-1.5">
+            <div className="relative w-full">
+              <label htmlFor="quick-customer-search" className="sr-only">
+                Quick search repeat customers or orders
+              </label>
+              <Search
+                className="w-5 h-5 text-[#57564F] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                id="quick-customer-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search customer or garment..."
+                className={`w-full min-h-[46px] pl-11 ${
+                  searchQuery ? 'pr-20' : 'pr-12'
+                } py-2.5 rounded-xl border border-[#CFCBC0] bg-[#FAFAF7] text-[#141413] placeholder:text-[#6B6A62] text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:border-[#1D4ED8]`}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setVoiceSearchStatus(null);
+                    setGlobalVoiceStatus(null);
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-12 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#57564F] hover:text-[#141413]"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleToggleVoiceSearch}
+                aria-label={isVoiceSearching ? 'Stop voice search' : 'Search by voice'}
+                aria-pressed={isVoiceSearching}
+                data-testid="dashboard-voice-search-btn"
+                className={`absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors ${
+                  isVoiceSearching
+                    ? 'bg-red-600 text-white hover:bg-red-700'
+                    : 'bg-[#EDEAE0] hover:bg-[#E2DFD3] text-[#1D4ED8]'
+                }`}
+              >
+                {isVoiceSearching ? (
+                  <MicOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Mic className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            {voiceSearchStatus && (
+              <p
+                role="status"
+                data-testid="dashboard-voice-search-status"
+                className="text-xs font-semibold text-[#1D4ED8] px-1"
+              >
+                {voiceSearchStatus}
+              </p>
+            )}
+          </div>
         </div>
 
-        {/* Quick Search Bar */}
-        <div className="relative w-full lg:w-96">
-          <label htmlFor="quick-customer-search" className="sr-only">
-            Quick search repeat customers or orders
-          </label>
-          <Search
-            className="w-5 h-5 text-[#57564F] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            id="quick-customer-search"
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search customer or garment..."
-            className="w-full min-h-[46px] pl-11 pr-10 py-2.5 rounded-xl border border-[#CFCBC0] bg-[#FAFAF7] text-[#141413] placeholder:text-[#6B6A62] text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:border-[#1D4ED8]"
-          />
-          {searchQuery && (
+        {/* Dedicated Global Voice Assistant Mic Button + Hint Line */}
+        <div className="border-t border-[#E2E0D8] pt-3.5 space-y-2">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#57564F] hover:text-[#141413]"
+              onClick={handleToggleGlobalVoice}
+              aria-pressed={isGlobalVoiceListening}
+              data-testid="dashboard-global-voice-btn"
+              className={`min-h-[48px] px-4 py-2.5 rounded-xl font-bold text-sm sm:text-base inline-flex items-center gap-2.5 transition-colors shadow-sm ${
+                isGlobalVoiceListening
+                  ? 'bg-red-600 hover:bg-red-700 text-white'
+                  : 'bg-[#141413] hover:bg-[#2C2C2A] text-white'
+              }`}
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              {isGlobalVoiceListening ? (
+                <MicOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Mic className="w-4 h-4 shrink-0 text-amber-300" aria-hidden="true" />
+              )}
+              <span>
+                {isGlobalVoiceListening
+                  ? 'Listening... (Tap to Stop)'
+                  : 'Voice Command (Ask Dashboard)'}
+              </span>
             </button>
-          )}
+
+            {globalVoiceStatus && (
+              <p
+                role="status"
+                data-testid="dashboard-global-voice-status"
+                className="text-xs sm:text-sm font-semibold text-[#1D4ED8]"
+              >
+                {globalVoiceStatus}
+              </p>
+            )}
+          </div>
+
+          <p
+            data-testid="dashboard-global-voice-hint"
+            className="text-xs text-[#57564F] leading-relaxed"
+          >
+            Try saying: “Customer B open karo” • “Festive suit wala open karo” • “Tuesday ki delivery aur price batao”
+          </p>
         </div>
       </section>
 

@@ -60,7 +60,7 @@ export function OrderSlipView({
       : undefined;
 
   return (
-    <main className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-6">
+    <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 pb-24 space-y-6">
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">

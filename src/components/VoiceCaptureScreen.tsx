@@ -26,7 +26,11 @@ import {
   shouldAcceptTranscript,
 } from '../utils/voiceParser';
 import { buildSpokenConfirmation } from '../utils/orderFormatting';
-import { SAMPLE_FABRIC_SWATCHES } from '../utils/orderStorage';
+import {
+  clearActiveDraft,
+  SAMPLE_FABRIC_SWATCHES,
+  saveActiveDraft,
+} from '../utils/orderStorage';
 import {
   playMeasurementChime,
   playSaveChime,
@@ -36,10 +40,14 @@ import {
 
 interface VoiceCaptureScreenProps {
   initialDraft: TailorOrder;
+  isRecoveredDraft?: boolean;
   autoRunDemo?: boolean;
   onDemoConsumed?: () => void;
+  onStartFreshDraft?: () => void;
   onSaveOrder: (order: TailorOrder) => void;
   onCancel: () => void;
+  onVoiceNavigateDashboard?: () => void;
+  onVoiceOpenCustomerOrder?: (query: string) => TailorOrder | null;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -75,10 +83,14 @@ interface SpeechRecognitionLike {
 
 export function VoiceCaptureScreen({
   initialDraft,
+  isRecoveredDraft = false,
   autoRunDemo = false,
   onDemoConsumed,
+  onStartFreshDraft,
   onSaveOrder,
   onCancel,
+  onVoiceNavigateDashboard,
+  onVoiceOpenCustomerOrder,
 }: VoiceCaptureScreenProps) {
   const [draft, setDraft] = useState<TailorOrder>(initialDraft);
   const [history, setHistory] = useState<TailorOrder[]>([]);
@@ -126,6 +138,7 @@ export function VoiceCaptureScreen({
 
   useEffect(() => {
     draftRef.current = draft;
+    saveActiveDraft(draft);
   }, [draft]);
 
   useEffect(() => {
@@ -623,6 +636,37 @@ export function VoiceCaptureScreen({
       const lang = speakLanguageRef.current;
       const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
 
+      if (parsed.action === 'navigate_dashboard') {
+        clearPauseTimer();
+        clearDemoTimers();
+        suppressUnmountStopSpeakingRef.current = true;
+        disconnectMicrophone();
+        if (onVoiceNavigateDashboard) {
+          onVoiceNavigateDashboard();
+        } else {
+          playMeasurementChime();
+          speakCalmly('Dashboard par wapas aa gaye', undefined, { lang: 'hi-IN' });
+          onCancel();
+        }
+        return;
+      }
+
+      if (parsed.action === 'open_customer' && parsed.targetCustomerQuery) {
+        const query = parsed.targetCustomerQuery;
+        const matched = onVoiceOpenCustomerOrder?.(query) ?? null;
+        if (matched) {
+          clearPauseTimer();
+          clearDemoTimers();
+          suppressUnmountStopSpeakingRef.current = true;
+          disconnectMicrophone();
+        } else {
+          const notFoundMsg = `${query} ka koi order nahi mila`;
+          setLastSpokenSummary(notFoundMsg);
+          setLiveTicker(notFoundMsg);
+        }
+        return;
+      }
+
       if (parsed.action === 'set_language_en') {
         speakLanguageRef.current = 'en';
         setSpeakLanguage('en');
@@ -704,17 +748,19 @@ export function VoiceCaptureScreen({
         const focusedKey = activeCardKeyRef.current;
         const num = parsed.standaloneNumber;
         if (focusedKey) {
-          setDraft((prev) => {
-            pushHistory(prev);
-            return {
-              ...prev,
-              measurements: {
-                ...prev.measurements,
-                [focusedKey]: num,
-              },
-              updatedAt: new Date().toISOString(),
-            };
-          });
+          const prevDraft = draftRef.current;
+          pushHistory(prevDraft);
+          const nextDraft: TailorOrder = {
+            ...prevDraft,
+            measurements: {
+              ...prevDraft.measurements,
+              [focusedKey]: num,
+            },
+            updatedAt: new Date().toISOString(),
+          };
+          draftRef.current = nextDraft;
+          saveActiveDraft(nextDraft);
+          setDraft(nextDraft);
           setEditingKey(null);
           triggerGreenFlash([focusedKey]);
 
@@ -755,26 +801,25 @@ export function VoiceCaptureScreen({
         return;
       }
 
-      let nextOrderSnapshot: TailorOrder | null = null;
-      setDraft((prev) => {
-        pushHistory(prev);
-        const next: TailorOrder = {
-          ...prev,
-          customerName: parsed.customerName ?? prev.customerName,
-          garmentType: parsed.garmentType ?? prev.garmentType,
-          fabricNote: parsed.fabricNote ?? prev.fabricNote,
-          neckStyle: parsed.neckStyle ?? prev.neckStyle,
-          deliveryDay: parsed.deliveryDay ?? prev.deliveryDay,
-          priceInr: parsed.priceInr ?? prev.priceInr,
-          measurements: {
-            ...prev.measurements,
-            ...parsed.measurementUpdates,
-          },
-          updatedAt: new Date().toISOString(),
-        };
-        nextOrderSnapshot = next;
-        return next;
-      });
+      const prevDraft = draftRef.current;
+      pushHistory(prevDraft);
+      const nextOrderSnapshot: TailorOrder = {
+        ...prevDraft,
+        customerName: parsed.customerName ?? prevDraft.customerName,
+        garmentType: parsed.garmentType ?? prevDraft.garmentType,
+        fabricNote: parsed.fabricNote ?? prevDraft.fabricNote,
+        neckStyle: parsed.neckStyle ?? prevDraft.neckStyle,
+        deliveryDay: parsed.deliveryDay ?? prevDraft.deliveryDay,
+        priceInr: parsed.priceInr ?? prevDraft.priceInr,
+        measurements: {
+          ...prevDraft.measurements,
+          ...parsed.measurementUpdates,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      draftRef.current = nextOrderSnapshot;
+      saveActiveDraft(nextOrderSnapshot);
+      setDraft(nextOrderSnapshot);
 
       // Named field always overrides any previously clicked/focused card and clears/moves active focus
       if (!options?.preserveCardFocus) {
@@ -817,9 +862,15 @@ export function VoiceCaptureScreen({
       }
     },
     [
+      clearDemoTimers,
+      clearPauseTimer,
+      disconnectMicrophone,
       handleSave,
       handleUndo,
       handleVoiceStartMic,
+      onCancel,
+      onVoiceNavigateDashboard,
+      onVoiceOpenCustomerOrder,
       pauseMicrophoneToStandby,
       pushHistory,
       schedulePauseReadback,
@@ -1042,6 +1093,31 @@ export function VoiceCaptureScreen({
           <span>{isDemoRunning ? 'Running Voice Demo...' : 'Try Sample Voice Demo'}</span>
         </button>
       </div>
+
+      {/* Unsaved Draft Recovery Notice */}
+      {isRecoveredDraft && (
+        <div
+          role="status"
+          data-testid="recovered-draft-banner"
+          className="rounded-xl bg-amber-50 border border-amber-300 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-950"
+        >
+          <span className="font-semibold">
+            Unsaved draft recovered — your in-progress measurements and notes were restored automatically.
+          </span>
+          <button
+            type="button"
+            data-testid="clear-recovered-draft"
+            onClick={() => {
+              clearActiveDraft();
+              setHistory([]);
+              onStartFreshDraft?.();
+            }}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-400 text-xs sm:text-sm font-bold text-[#141413] transition-colors shrink-0"
+          >
+            Start Fresh / Clear
+          </button>
+        </div>
+      )}
 
       {/* Demo progress or mic notice */}
       {demoStepLabel && (

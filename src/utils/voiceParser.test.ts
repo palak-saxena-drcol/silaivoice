@@ -1,9 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDeliveryDaySpokenSummary,
   checkMeasurementAnomaly,
+  doesOrderMatchSearchQuery,
+  findMatchingOrderByVoiceQuery,
+  findOrdersByDeliveryDay,
+  findOrdersByGarmentQuery,
   formatShortFieldConfirmation,
   getAllAnomalies,
+  normalizeCustomerHomophones,
+  parseDashboardVoiceCommand,
+  parseNavigationCommand,
   parseSpokenNumber,
   parseVoiceInput,
   shouldAcceptTranscript,
@@ -32,7 +40,18 @@ test('parseSpokenNumber converts English & Hindi numbers and spoken fractions', 
   assert.equal(parseSpokenNumber('saree blouse'), null);
   assert.equal(parseSpokenNumber('sadhe baais'), 22.5);
   assert.equal(parseSpokenNumber('sava saat'), 7.25);
+  assert.equal(parseSpokenNumber('sawa paanch'), 5.25);
+  assert.equal(parseSpokenNumber('sawa 5'), 5.25);
   assert.equal(parseSpokenNumber('paune aath'), 7.75);
+  assert.equal(parseSpokenNumber('paune 8'), 7.75);
+  assert.equal(parseSpokenNumber('paune chaar'), 3.75);
+  assert.equal(parseSpokenNumber('paune 4'), 3.75);
+  assert.equal(parseSpokenNumber('pauna 4'), 3.75);
+  assert.equal(parseSpokenNumber('dedh'), 1.5);
+  assert.equal(parseSpokenNumber('dhai'), 2.5);
+  assert.equal(parseSpokenNumber('7:30'), 7.5);
+  assert.equal(parseSpokenNumber('22:30'), 22.5);
+  assert.equal(parseSpokenNumber('15:30'), 15.5);
 });
 
 test('parseVoiceInput matches phonetic Indian tailoring keywords across all fields', () => {
@@ -70,12 +89,22 @@ test('parseVoiceInput matches phonetic Indian tailoring keywords across all fiel
   assert.equal(parseVoiceInput('gala saadhe 7').measurementUpdates.neck, 7.5);
   assert.equal(parseVoiceInput('gala sada 7').measurementUpdates.neck, 7.5);
   assert.equal(parseVoiceInput('gala saree 7').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala 7:30').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala 7.5.').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('neck size 7.5').measurementUpdates.neck, 7.5);
+  assert.equal(parseVoiceInput('gala sawa paanch').measurementUpdates.neck, 5.25);
+  assert.equal(parseVoiceInput('gala paune aath').measurementUpdates.neck, 7.75);
+  assert.equal(parseVoiceInput('gala dedh').measurementUpdates.neck, 1.5);
+  assert.equal(parseVoiceInput('sleeve dhai').measurementUpdates.sleeve, 2.5);
+  assert.equal(parseVoiceInput('sleeve 22:30').measurementUpdates.sleeve, 22.5);
+  assert.equal(parseVoiceInput('shoulder 15:30').measurementUpdates.shoulder, 15.5);
   assert.equal(parseVoiceInput('galla 7').measurementUpdates.neck, 7);
   assert.equal(parseVoiceInput('gola 8').measurementUpdates.neck, 8);
 
   assert.equal(parseVoiceInput('modha 17').measurementUpdates.armhole, 17);
   assert.equal(parseVoiceInput('muddha 16.5').measurementUpdates.armhole, 16.5);
   assert.equal(parseVoiceInput('mudda 18').measurementUpdates.armhole, 18);
+  assert.equal(parseVoiceInput('seat 40').measurementUpdates.hip, 40);
 
   assert.equal(parseVoiceInput('baju sadhe baais').measurementUpdates.sleeve, 22.5);
 });
@@ -264,4 +293,328 @@ test('shouldAcceptTranscript filters low-confidence background murmurs unless ta
   assert.equal(shouldAcceptTranscript('32', 0), true);
   assert.equal(shouldAcceptTranscript('32', undefined), true);
   assert.equal(shouldAcceptTranscript('   ', 0.95), false);
+});
+
+test('parseNavigationCommand and findMatchingOrderByVoiceQuery handle dashboard back and open customer intents', () => {
+  for (const phrase of ['peeche jao', 'piche jao', 'back jao', 'go back', 'dashboard jao']) {
+    const parsed = parseVoiceInput(phrase);
+    assert.equal(parsed.action, 'navigate_dashboard');
+    assert.equal(parseNavigationCommand(phrase)?.action, 'navigate_dashboard');
+  }
+
+  const openA = parseVoiceInput('Customer A open karo');
+  assert.equal(openA.action, 'open_customer');
+  assert.equal(openA.targetCustomerQuery, 'Customer A');
+
+  const openMeera = parseVoiceInput('Meera open karo');
+  assert.equal(openMeera.action, 'open_customer');
+  assert.equal(openMeera.targetCustomerQuery, 'Meera');
+
+  const openKaOrder = parseVoiceInput('Meera Devi ka order kholo');
+  assert.equal(openKaOrder.action, 'open_customer');
+  assert.equal(openKaOrder.targetCustomerQuery, 'Meera Devi');
+
+  const openCustomerBOrder = parseVoiceInput('Customer B ka order kholo');
+  assert.equal(openCustomerBOrder.action, 'open_customer');
+  assert.equal(openCustomerBOrder.targetCustomerQuery, 'Customer B');
+
+  // Ensure "camera kholo" still triggers take_photo rather than open_customer
+  assert.equal(parseVoiceInput('camera kholo').action, 'take_photo');
+
+  const sampleOrders: TailorOrder[] = [
+    {
+      id: 'SV-101',
+      customerName: 'Customer A',
+      garmentType: 'Cotton Kurta',
+      deliveryDay: 'Thursday',
+      measurements: { length: 42 },
+      status: 'Cutting',
+      createdAt: '2026-11-28T09:30:00.000Z',
+      updatedAt: '2026-11-28T09:30:00.000Z',
+    },
+    {
+      id: 'SV-102',
+      customerName: 'Meera Devi',
+      garmentType: 'Festive Suit',
+      deliveryDay: 'Saturday',
+      measurements: { length: 44 },
+      status: 'Active',
+      createdAt: '2026-11-29T08:15:00.000Z',
+      updatedAt: '2026-11-29T08:15:00.000Z',
+    },
+  ];
+
+  assert.equal(findMatchingOrderByVoiceQuery(sampleOrders, 'Customer A')?.id, 'SV-101');
+  assert.equal(findMatchingOrderByVoiceQuery(sampleOrders, 'Meera')?.id, 'SV-102');
+  assert.equal(findMatchingOrderByVoiceQuery(sampleOrders, 'customer Meera')?.id, 'SV-102');
+  assert.equal(findMatchingOrderByVoiceQuery(sampleOrders, 'Unknown XYZ'), null);
+});
+
+test('normalizeCustomerHomophones, findMatchingOrderByVoiceQuery, and doesOrderMatchSearchQuery match single-letter homophones', () => {
+  const homophoneCases: Array<[string, string]> = [
+    ['be', 'b'],
+    ['bee', 'b'],
+    ['see', 'c'],
+    ['sea', 'c'],
+    ['dee', 'd'],
+    ['ee', 'e'],
+    ['gee', 'g'],
+    ['ji', 'g'],
+    ['jay', 'j'],
+    ['kay', 'k'],
+    ['ke', 'k'],
+    ['pee', 'p'],
+    ['queue', 'q'],
+    ['are', 'r'],
+    ['tea', 't'],
+    ['tee', 't'],
+    ['you', 'u'],
+    ['why', 'y'],
+  ];
+
+  for (const [spoken, expectedLetter] of homophoneCases) {
+    assert.equal(normalizeCustomerHomophones(spoken), expectedLetter);
+    assert.equal(
+      normalizeCustomerHomophones(`Customer ${spoken}`),
+      `customer ${expectedLetter}`
+    );
+  }
+
+  const singleLetterOrders: TailorOrder[] = [
+    {
+      id: 'SV-201',
+      customerName: 'Customer A',
+      garmentType: 'Cotton Kurta',
+      deliveryDay: 'Thursday',
+      measurements: { length: 42 },
+      status: 'Cutting',
+      createdAt: '2026-11-28T09:30:00.000Z',
+      updatedAt: '2026-11-28T09:30:00.000Z',
+    },
+    {
+      id: 'SV-202',
+      customerName: 'Customer B',
+      garmentType: 'Festive Suit',
+      deliveryDay: 'Saturday',
+      measurements: { length: 44 },
+      status: 'Active',
+      createdAt: '2026-11-29T08:15:00.000Z',
+      updatedAt: '2026-11-29T08:15:00.000Z',
+    },
+    ...['C', 'D', 'E', 'G', 'J', 'K', 'P', 'Q', 'R', 'T', 'U', 'Y'].map((letter, idx) => ({
+      id: `SV-30${idx}`,
+      customerName: `Customer ${letter}`,
+      garmentType: 'Custom Kurta',
+      deliveryDay: 'Monday',
+      measurements: { length: 40 },
+      status: 'Active' as const,
+      createdAt: '2026-11-29T08:15:00.000Z',
+      updatedAt: '2026-11-29T08:15:00.000Z',
+    })),
+  ];
+
+  // Exact user examples: "Customer be open karo" & "be ka order kholo" -> Customer B
+  const cmd1 = parseVoiceInput('Customer be open karo');
+  assert.equal(cmd1.action, 'open_customer');
+  assert.equal(
+    findMatchingOrderByVoiceQuery(singleLetterOrders, cmd1.targetCustomerQuery || '')?.customerName,
+    'Customer B'
+  );
+
+  const cmd2 = parseVoiceInput('be ka order kholo');
+  assert.equal(cmd2.action, 'open_customer');
+  assert.equal(
+    findMatchingOrderByVoiceQuery(singleLetterOrders, cmd2.targetCustomerQuery || '')?.customerName,
+    'Customer B'
+  );
+
+  // Every homophone matches its corresponding Customer <Letter> for both open & search
+  for (const [spoken, expectedLetter] of homophoneCases) {
+    const openByPhrase = parseVoiceInput(`${spoken} ka order kholo`);
+    assert.equal(openByPhrase.action, 'open_customer');
+    assert.equal(
+      findMatchingOrderByVoiceQuery(
+        singleLetterOrders,
+        openByPhrase.targetCustomerQuery || ''
+      )?.customerName,
+      `Customer ${expectedLetter.toUpperCase()}`,
+      `Failed open order for "${spoken} ka order kholo"`
+    );
+
+    const openWithCustomerPrefix = parseVoiceInput(`Customer ${spoken} open karo`);
+    assert.equal(openWithCustomerPrefix.action, 'open_customer');
+    assert.equal(
+      findMatchingOrderByVoiceQuery(
+        singleLetterOrders,
+        openWithCustomerPrefix.targetCustomerQuery || ''
+      )?.customerName,
+      `Customer ${expectedLetter.toUpperCase()}`,
+      `Failed open order for "Customer ${spoken} open karo"`
+    );
+
+    const expectedOrder = singleLetterOrders.find(
+      (o) => o.customerName === `Customer ${expectedLetter.toUpperCase()}`
+    )!;
+    assert.equal(
+      doesOrderMatchSearchQuery(expectedOrder, spoken),
+      true,
+      `Failed search match for "${spoken}"`
+    );
+    assert.equal(
+      doesOrderMatchSearchQuery(expectedOrder, `Customer ${spoken}`),
+      true,
+      `Failed search match for "Customer ${spoken}"`
+    );
+  }
+
+  // Searching "be" should match Customer B and NOT falsely match Customer A (even with Banarasi/Boat words)
+  assert.equal(doesOrderMatchSearchQuery(singleLetterOrders[0], 'be'), false);
+  assert.equal(doesOrderMatchSearchQuery(singleLetterOrders[1], 'be'), true);
+  assert.equal(doesOrderMatchSearchQuery(singleLetterOrders[1], 'bee'), true);
+  assert.equal(doesOrderMatchSearchQuery(singleLetterOrders[1], 'Customer bee'), true);
+
+  // Real name "Jay Kumar" takes priority when present over "Customer J"
+  const withJayKumar: TailorOrder[] = [
+    ...singleLetterOrders,
+    {
+      id: 'SV-400',
+      customerName: 'Jay Kumar',
+      garmentType: 'Linen Kurta',
+      deliveryDay: 'Friday',
+      measurements: { length: 41 },
+      status: 'Active',
+      createdAt: '2026-11-29T08:15:00.000Z',
+      updatedAt: '2026-11-29T08:15:00.000Z',
+    },
+  ];
+  assert.equal(findMatchingOrderByVoiceQuery(withJayKumar, 'jay')?.id, 'SV-400');
+  assert.equal(findMatchingOrderByVoiceQuery(withJayKumar, 'Customer jay')?.customerName, 'Customer J');
+});
+
+test('parseDashboardVoiceCommand, findOrdersByGarmentQuery, findOrdersByDeliveryDay, and buildDeliveryDaySpokenSummary handle all Dashboard intents', () => {
+  // 1. Customer open intents (including homophones)
+  assert.deepEqual(parseDashboardVoiceCommand('Customer B open karo'), {
+    type: 'open_customer',
+    customerQuery: 'Customer B',
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('Customer be kholo'), {
+    type: 'open_customer',
+    customerQuery: 'Customer be',
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('Meera ka order open karo'), {
+    type: 'open_customer',
+    customerQuery: 'Meera',
+  });
+
+  // 2. Garment open & filter intents
+  assert.deepEqual(parseDashboardVoiceCommand('Festive suit wala open karo'), {
+    type: 'garment',
+    garmentQuery: 'Festive Suit',
+    wantsOpen: true,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('Cotton kurta kholo'), {
+    type: 'garment',
+    garmentQuery: 'Cotton Kurta',
+    wantsOpen: true,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('Blouse dikhao'), {
+    type: 'garment',
+    garmentQuery: 'Blouse',
+    wantsOpen: false,
+  });
+
+  // 3. Delivery day intents (Hindi & English)
+  assert.deepEqual(
+    parseDashboardVoiceCommand('Tuesday ko jo delivery hai uske price aur sab batao'),
+    {
+      type: 'delivery_day',
+      deliveryDay: 'Tuesday',
+      wantsOpen: false,
+    }
+  );
+  assert.deepEqual(parseDashboardVoiceCommand('Tuesday delivery open karo'), {
+    type: 'delivery_day',
+    deliveryDay: 'Tuesday',
+    wantsOpen: true,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('Friday wale orders batao'), {
+    type: 'delivery_day',
+    deliveryDay: 'Friday',
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('shaniwar ki delivery batao'), {
+    type: 'delivery_day',
+    deliveryDay: 'Saturday',
+    wantsOpen: false,
+  });
+
+  const orders: TailorOrder[] = [
+    {
+      id: 'SV-101',
+      customerName: 'Customer A',
+      garmentType: 'Cotton Kurta',
+      deliveryDay: 'Tuesday',
+      priceInr: 700,
+      measurements: { length: 42 },
+      status: 'Cutting',
+      createdAt: '2026-11-28T09:30:00.000Z',
+      updatedAt: '2026-11-28T09:30:00.000Z',
+    },
+    {
+      id: 'SV-102',
+      customerName: 'Customer B',
+      garmentType: 'Festive Suit',
+      fabricNote: 'Banarasi Silk',
+      deliveryDay: 'Saturday',
+      priceInr: 1450,
+      measurements: { length: 44 },
+      status: 'Active',
+      createdAt: '2026-11-29T08:15:00.000Z',
+      updatedAt: '2026-11-29T08:15:00.000Z',
+    },
+    {
+      id: 'SV-103',
+      customerName: 'Meera Devi',
+      garmentType: 'Saree Blouse',
+      deliveryDay: 'Friday',
+      priceInr: 550,
+      measurements: { chest: 36 },
+      status: 'Active',
+      createdAt: '2026-11-29T09:00:00.000Z',
+      updatedAt: '2026-11-29T09:00:00.000Z',
+    },
+    {
+      id: 'SV-104',
+      customerName: 'Radha',
+      garmentType: 'Lehenga Blouse',
+      deliveryDay: 'Friday',
+      priceInr: 900,
+      measurements: { chest: 34 },
+      status: 'Active',
+      createdAt: '2026-11-29T10:00:00.000Z',
+      updatedAt: '2026-11-29T10:00:00.000Z',
+    },
+  ];
+
+  assert.equal(findOrdersByGarmentQuery(orders, 'Festive Suit').length, 1);
+  assert.equal(findOrdersByGarmentQuery(orders, 'Blouse').length, 2);
+  assert.equal(findOrdersByDeliveryDay(orders, 'Tuesday').length, 1);
+  assert.equal(findOrdersByDeliveryDay(orders, 'Friday').length, 2);
+  assert.equal(findOrdersByDeliveryDay(orders, 'Monday').length, 0);
+
+  assert.equal(
+    buildDeliveryDaySpokenSummary('Tuesday', findOrdersByDeliveryDay(orders, 'Tuesday')),
+    'Tuesday ko Customer A ka Cotton Kurta delivery hai, price 700 rupees'
+  );
+  const fridaySummary = buildDeliveryDaySpokenSummary(
+    'Friday',
+    findOrdersByDeliveryDay(orders, 'Friday')
+  );
+  assert.ok(fridaySummary.includes('Friday ko 2 deliveries hain'));
+  assert.ok(fridaySummary.includes('Meera Devi ka Saree Blouse, price 550 rupees'));
+  assert.ok(fridaySummary.includes('Radha ka Lehenga Blouse, price 900 rupees'));
+  assert.equal(
+    buildDeliveryDaySpokenSummary('Monday', []),
+    'Monday ko koi delivery order nahi mila'
+  );
 });

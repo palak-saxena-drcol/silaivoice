@@ -9,7 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { TailorOrder } from '../types/order';
-import { MEASUREMENT_FIELDS } from '../utils/voiceParser';
+import { doesOrderMatchSearchQuery, MEASUREMENT_FIELDS } from '../utils/voiceParser';
 
 interface SavedOrdersViewProps {
   orders: TailorOrder[];
@@ -35,7 +35,6 @@ export function SavedOrdersView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filteredOrders = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return orders.filter((order) => {
       const garmentLower = order.garmentType.toLowerCase();
       if (filter === 'kurta' && !garmentLower.includes('kurta') && !garmentLower.includes('kurti')) {
@@ -53,18 +52,13 @@ export function SavedOrdersView({
         return false;
       }
 
-      if (!q) return true;
-      return (
-        order.customerName.toLowerCase().includes(q) ||
-        order.garmentType.toLowerCase().includes(q) ||
-        order.id.toLowerCase().includes(q) ||
-        order.deliveryDay.toLowerCase().includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return doesOrderMatchSearchQuery(order, searchQuery);
     });
   }, [orders, searchQuery, filter]);
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-6">
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 pb-24 space-y-6">
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">

@@ -71,6 +71,9 @@ export interface VoiceParseResult {
     | 'start_mic'
     | 'save_order'
     | 'set_language_en'
-    | 'set_language_hi';
+    | 'set_language_hi'
+    | 'navigate_dashboard'
+    | 'open_customer';
+  targetCustomerQuery?: string;
   unrecognizedText?: string;
 }
