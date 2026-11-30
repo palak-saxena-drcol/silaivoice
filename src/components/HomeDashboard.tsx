@@ -9,21 +9,24 @@ import {
   RotateCcw,
   Scissors,
   Search,
+  Volume2,
   X,
 } from 'lucide-react';
-import type { TailorOrder } from '../types/order';
+import type { TailorOrder, VoiceLanguage } from '../types/order';
 import {
   buildDeliveryDaySpokenSummary,
+  buildPriceLookupSpokenSummary,
   doesOrderMatchSearchQuery,
   findMatchingOrderByVoiceQuery,
   findOrdersByDeliveryDay,
   findOrdersByGarmentQuery,
+  findOrdersByPrice,
   MEASUREMENT_FIELDS,
   parseDashboardVoiceCommand,
   parseNavigationCommand,
   shouldAcceptTranscript,
 } from '../utils/voiceParser';
-import { playMeasurementChime, speakCalmly } from '../utils/audioFeedback';
+import { playMeasurementChime, speakCalmly, stopSpeaking } from '../utils/audioFeedback';
 
 interface HomeDashboardProps {
   orders: TailorOrder[];
@@ -75,11 +78,13 @@ export function HomeDashboard({
 }: HomeDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeVoiceMode, setActiveVoiceMode] = useState<'search' | 'global' | null>(null);
+  const [voiceLanguage, setVoiceLanguage] = useState<VoiceLanguage>('hi');
   const [voiceSearchStatus, setVoiceSearchStatus] = useState<string | null>(null);
   const [globalVoiceStatus, setGlobalVoiceStatus] = useState<string | null>(null);
   const recognitionRef = useRef<DashboardSpeechRec | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const voiceModeRef = useRef<'search' | 'global' | null>(null);
+  const voiceLanguageRef = useRef<VoiceLanguage>('hi');
 
   const isVoiceSearching = activeVoiceMode === 'search';
   const isGlobalVoiceListening = activeVoiceMode === 'global';
@@ -124,11 +129,14 @@ export function HomeDashboard({
 
       stopDashboardVoice();
 
+      const lang = voiceLanguageRef.current;
+      const ttsLang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+
       if (intent.type === 'delivery_day') {
         const matching = findOrdersByDeliveryDay(orders, intent.deliveryDay);
-        const summary = buildDeliveryDaySpokenSummary(intent.deliveryDay, matching);
+        const summary = buildDeliveryDaySpokenSummary(intent.deliveryDay, matching, lang);
         playMeasurementChime();
-        speakCalmly(summary, undefined, { lang: 'hi-IN' });
+        speakCalmly(summary, undefined, { lang: ttsLang });
         setGlobalVoiceStatus(summary);
 
         if (matching.length === 1 || (matching.length > 1 && intent.wantsOpen)) {
@@ -139,53 +147,84 @@ export function HomeDashboard({
         return;
       }
 
+      if (intent.type === 'price') {
+        const matching = findOrdersByPrice(orders, intent.amount);
+        const summary = buildPriceLookupSpokenSummary(intent.amount, matching, lang);
+        playMeasurementChime();
+        speakCalmly(summary, undefined, { lang: ttsLang });
+        setGlobalVoiceStatus(summary);
+
+        if (matching.length === 1 || (matching.length > 1 && intent.wantsOpen)) {
+          onOpenOrderSlip(matching[0].id);
+        } else if (matching.length > 1) {
+          setSearchQuery(String(intent.amount));
+        }
+        return;
+      }
+
       if (intent.type === 'garment') {
         const matching = findOrdersByGarmentQuery(orders, intent.garmentQuery);
         if (matching.length === 0) {
-          const msg = `${intent.garmentQuery} ka koi order nahi mila`;
+          const msg =
+            lang === 'en'
+              ? `No ${intent.garmentQuery} order found`
+              : `${intent.garmentQuery} ka koi order nahi mila`;
           setGlobalVoiceStatus(msg);
-          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          speakCalmly(msg, undefined, { lang: ttsLang });
           return;
         }
         if (matching.length === 1) {
           const order = matching[0];
-          const msg = `${order.customerName} ka ${order.garmentType} order khol diya hai`;
+          const msg =
+            lang === 'en'
+              ? `Opened ${order.customerName}'s ${order.garmentType} order`
+              : `${order.customerName} ka ${order.garmentType} order khol diya hai`;
           playMeasurementChime();
-          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          speakCalmly(msg, undefined, { lang: ttsLang });
           setGlobalVoiceStatus(msg);
           onOpenOrderSlip(order.id);
           return;
         }
         setSearchQuery(intent.garmentQuery);
-        const msg = `${intent.garmentQuery} ke ${matching.length} orders mile hain`;
+        const msg =
+          lang === 'en'
+            ? `Found ${matching.length} ${intent.garmentQuery} orders`
+            : `${intent.garmentQuery} ke ${matching.length} orders mile hain`;
         setGlobalVoiceStatus(msg);
         playMeasurementChime();
-        speakCalmly(msg, undefined, { lang: 'hi-IN' });
+        speakCalmly(msg, undefined, { lang: ttsLang });
         return;
       }
 
       if (intent.type === 'open_customer') {
         const matched = findMatchingOrderByVoiceQuery(orders, intent.customerQuery);
         if (matched) {
-          const msg = `${matched.customerName} ka order khol diya hai`;
+          const msg =
+            lang === 'en'
+              ? `Opened ${matched.customerName}'s order`
+              : `${matched.customerName} ka order khol diya hai`;
           playMeasurementChime();
-          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          speakCalmly(msg, undefined, { lang: ttsLang });
           setGlobalVoiceStatus(msg);
           onOpenOrderSlip(matched.id);
         } else {
-          const msg = `${intent.customerQuery} ka koi order nahi mila`;
+          const msg =
+            lang === 'en'
+              ? `No order found for ${intent.customerQuery}`
+              : `${intent.customerQuery} ka koi order nahi mila`;
           setGlobalVoiceStatus(msg);
-          speakCalmly(msg, undefined, { lang: 'hi-IN' });
+          speakCalmly(msg, undefined, { lang: ttsLang });
         }
         return;
       }
 
       if (intent.type === 'navigate_dashboard') {
         setSearchQuery('');
-        const msg = 'Dashboard par wapas aa gaye';
+        const msg =
+          lang === 'en' ? 'Back on Dashboard' : 'Dashboard par wapas aa gaye';
         setGlobalVoiceStatus(msg);
         playMeasurementChime();
-        speakCalmly(msg, undefined, { lang: 'hi-IN' });
+        speakCalmly(msg, undefined, { lang: ttsLang });
         return;
       }
 
@@ -194,11 +233,15 @@ export function HomeDashboard({
       setSearchQuery(intent.query);
       const msg =
         matches.length === 0
-          ? `${intent.query} ka koi order nahi mila`
-          : `${intent.query} ke ${matches.length} ${matches.length === 1 ? 'order mila' : 'orders mile'}`;
+          ? lang === 'en'
+            ? `No orders found for ${intent.query}`
+            : `${intent.query} ka koi order nahi mila`
+          : lang === 'en'
+            ? `Found ${matches.length} ${matches.length === 1 ? 'order' : 'orders'} for ${intent.query}`
+            : `${intent.query} ke ${matches.length} ${matches.length === 1 ? 'order mila' : 'orders mile'}`;
       setGlobalVoiceStatus(msg);
       playMeasurementChime();
-      speakCalmly(msg, undefined, { lang: 'hi-IN' });
+      speakCalmly(msg, undefined, { lang: ttsLang });
     },
     [onOpenOrderSlip, orders, stopDashboardVoice]
   );
@@ -232,7 +275,7 @@ export function HomeDashboard({
         const recognition = new SpeechRec();
         recognition.continuous = false;
         recognition.interimResults = true;
-        recognition.lang = 'en-IN';
+        recognition.lang = voiceLanguageRef.current === 'hi' ? 'hi-IN' : 'en-IN';
 
         recognition.onresult = (event: DashboardSpeechRecEvent) => {
           let interim = '';
@@ -267,13 +310,14 @@ export function HomeDashboard({
           }
 
           // Check navigation commands BEFORE treating search speech as search text
+          const ttsLang = voiceLanguageRef.current === 'hi' ? 'hi-IN' : 'en-IN';
           const navCmd = parseNavigationCommand(cleanFinal);
           if (navCmd?.action === 'navigate_dashboard') {
             stopDashboardVoice();
             setSearchQuery('');
             setVoiceSearchStatus('Dashboard par wapas aa gaye.');
             playMeasurementChime();
-            speakCalmly('Dashboard par wapas aa gaye', undefined, { lang: 'hi-IN' });
+            speakCalmly('Dashboard par wapas aa gaye', undefined, { lang: ttsLang });
             return;
           }
           if (navCmd?.action === 'open_customer' && navCmd.targetCustomerQuery) {
@@ -452,7 +496,7 @@ export function HomeDashboard({
           </div>
         </div>
 
-        {/* Dedicated Global Voice Assistant Mic Button + Hint Line */}
+        {/* Dedicated Global Voice Assistant Mic Button + Hindi/English Toggle + Hint Line */}
         <div className="border-t border-[#E2E0D8] pt-3.5 space-y-2">
           <div className="flex flex-wrap items-center gap-3">
             <button
@@ -478,6 +522,45 @@ export function HomeDashboard({
               </span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                stopSpeaking();
+                setVoiceLanguage((prev) => {
+                  const next = prev === 'hi' ? 'en' : 'hi';
+                  voiceLanguageRef.current = next;
+                  return next;
+                });
+              }}
+              aria-pressed={voiceLanguage === 'hi'}
+              data-testid="dashboard-voice-language-toggle"
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FAFAF7] hover:bg-[#F1EFE7] border border-[#CFCBC0] text-[#141413] text-sm font-bold inline-flex items-center gap-2 transition-colors"
+            >
+              <Volume2 className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+              <span>
+                Voice:{' '}
+                <span
+                  className={
+                    voiceLanguage === 'hi'
+                      ? 'text-[#1D4ED8] underline underline-offset-4 font-extrabold'
+                      : 'text-[#6B6A62] font-medium'
+                  }
+                >
+                  हिंदी
+                </span>
+                <span className="text-[#8C8A80] mx-1">/</span>
+                <span
+                  className={
+                    voiceLanguage === 'en'
+                      ? 'text-[#1D4ED8] underline underline-offset-4 font-extrabold'
+                      : 'text-[#6B6A62] font-medium'
+                  }
+                >
+                  English
+                </span>
+              </span>
+            </button>
+
             {globalVoiceStatus && (
               <p
                 role="status"
@@ -493,7 +576,7 @@ export function HomeDashboard({
             data-testid="dashboard-global-voice-hint"
             className="text-xs text-[#57564F] leading-relaxed"
           >
-            Try saying: “Customer B open karo” • “Festive suit wala open karo” • “Tuesday ki delivery aur price batao”
+            Try saying: “Customer B open karo” • “Festive suit wala open karo” • “Tuesday ki delivery aur price batao” • “1450 rupees kiska hai”
           </p>
         </div>
       </section>

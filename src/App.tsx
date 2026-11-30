@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AppScreen, TailorOrder } from './types/order';
+import type { AppScreen, TailorOrder, VoiceLanguage } from './types/order';
 import {
   clearActiveDraft,
   generateOrderId,
@@ -160,18 +160,25 @@ export default function App() {
   }, []);
 
   const handleVoiceOpenCustomerOrder = useCallback(
-    (query: string): TailorOrder | null => {
+    (query: string, lang: VoiceLanguage = 'hi'): TailorOrder | null => {
+      const ttsLang = lang === 'en' ? 'en-IN' : 'hi-IN';
       const matched = findMatchingOrderByVoiceQuery(orders, query);
       if (matched) {
         setSelectedOrderId(matched.id);
         setActiveScreen('slip');
         playMeasurementChime();
-        speakCalmly(`${matched.customerName} ka order khol diya hai`, undefined, {
-          lang: 'hi-IN',
-        });
+        const msg =
+          lang === 'en'
+            ? `Opened ${matched.customerName}'s order`
+            : `${matched.customerName} ka order khol diya hai`;
+        speakCalmly(msg, undefined, { lang: ttsLang });
         return matched;
       }
-      speakCalmly(`${query} ka koi order nahi mila`, undefined, { lang: 'hi-IN' });
+      const notFoundMsg =
+        lang === 'en'
+          ? `No order found for ${query}`
+          : `${query} ka koi order nahi mila`;
+      speakCalmly(notFoundMsg, undefined, { lang: ttsLang });
       return null;
     },
     [orders]

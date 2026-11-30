@@ -563,6 +563,13 @@ export function doesOrderMatchSearchQuery(
     return true;
   }
 
+  // Exact price match when searching a number (e.g. "75", "1450")
+  if (/^\d+(?:\.\d+)?$/.test(q) && order.priceInr !== undefined) {
+    if (Math.abs(order.priceInr - parseFloat(q)) < 0.01) {
+      return true;
+    }
+  }
+
   // 2. Phonetic single-letter homophone matching on customer name
   const normQ = normalizeCustomerHomophones(q);
   if (!normQ) return false;
@@ -598,13 +605,13 @@ export function doesOrderMatchSearchQuery(
 }
 
 const WEEKDAY_ALIASES: Array<{ pattern: RegExp; day: string }> = [
-  { pattern: /\b(?:monday|mon|somwar|somvar)\b/i, day: 'Monday' },
-  { pattern: /\b(?:tuesday|tue|tues|mangalwar|mangalvar)\b/i, day: 'Tuesday' },
-  { pattern: /\b(?:wednesday|wed|budhwar|budhvar)\b/i, day: 'Wednesday' },
-  { pattern: /\b(?:thursday|thu|thurs|guruwar|guruvar|veerwar|brihaspatiwar)\b/i, day: 'Thursday' },
-  { pattern: /\b(?:friday|fri|shukrawar|shukravar)\b/i, day: 'Friday' },
-  { pattern: /\b(?:saturday|sat|shaniwar|shanivar)\b/i, day: 'Saturday' },
-  { pattern: /\b(?:sunday|sun|raviwar|ravivar|itwar)\b/i, day: 'Sunday' },
+  { pattern: /(?:monday|somwar|somvar|सोमवार|मंडे|\bmon\b)/i, day: 'Monday' },
+  { pattern: /(?:tuesday|tueday|mangalwar|mangalvar|मंगलवार|ट्यूसडे|\btue\b|\btues\b)/i, day: 'Tuesday' },
+  { pattern: /(?:wednesday|wednes|budhwar|budhvar|बुधवार|वेडनेसडे|\bwed\b)/i, day: 'Wednesday' },
+  { pattern: /(?:thursday|guruwar|guruvar|veerwar|brihaspatiwar|गुरुवार|वीरवार|थर्सडे|\bthu\b|\bthurs\b)/i, day: 'Thursday' },
+  { pattern: /(?:friday|shukrawar|shukravar|शुक्रवार|फ्राइडे|\bfri\b)/i, day: 'Friday' },
+  { pattern: /(?:saturday|shaniwar|shanivar|शनिवार|सैटरडे|\bsat\b)/i, day: 'Saturday' },
+  { pattern: /(?:sunday|raviwar|ravivar|itwar|रविवार|इतवार|संडे|\bsun\b)/i, day: 'Sunday' },
 ];
 
 const DASHBOARD_GARMENT_TERMS: Array<{ pattern: RegExp; label: string }> = [
@@ -619,12 +626,12 @@ const DASHBOARD_GARMENT_TERMS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /\blinen\s+kurta\b/i, label: 'Linen Kurta' },
   { pattern: /\bsilk\s+suit\b/i, label: 'Silk Suit' },
   { pattern: /\bbanarasi\s+suit\b/i, label: 'Banarasi Suit' },
-  { pattern: /\bblouse\b/i, label: 'Blouse' },
-  { pattern: /\bkurta\b/i, label: 'Kurta' },
-  { pattern: /\bkurti\b/i, label: 'Kurti' },
-  { pattern: /\bsuit\b/i, label: 'Suit' },
-  { pattern: /\bsherwani\b/i, label: 'Sherwani' },
-  { pattern: /\blehenga\b/i, label: 'Lehenga' },
+  { pattern: /\bblouse\b|ब्लाउज/i, label: 'Blouse' },
+  { pattern: /\bkurta\b|कुर्ता/i, label: 'Kurta' },
+  { pattern: /\bkurti\b|कुर्ती/i, label: 'Kurti' },
+  { pattern: /\bsuit\b|सूट/i, label: 'Suit' },
+  { pattern: /\bsherwani\b|शेरवानी/i, label: 'Sherwani' },
+  { pattern: /\blehenga\b|लहंगा/i, label: 'Lehenga' },
   { pattern: /\bpalazzo\b/i, label: 'Palazzo' },
   { pattern: /\bpant\b/i, label: 'Pant' },
   { pattern: /\bshirt\b/i, label: 'Shirt' },
@@ -634,6 +641,11 @@ export type DashboardVoiceIntent =
   | {
       type: 'delivery_day';
       deliveryDay: string;
+      wantsOpen: boolean;
+    }
+  | {
+      type: 'price';
+      amount: number;
       wantsOpen: boolean;
     }
   | {
@@ -652,6 +664,103 @@ export type DashboardVoiceIntent =
       type: 'search_fallback';
       query: string;
     };
+
+function normalizeDigitsForPrice(text: string): string {
+  const devanagariDigits = '०१२३४५६७८९';
+  const ascii = text.replace(/[०-९]/g, (d) => String(devanagariDigits.indexOf(d)));
+  return ascii.replace(/(\d),(?=\d{3}\b)/g, '$1');
+}
+
+const PRICE_KEYWORD_REGEX =
+  /(?:\b(?:price|rupees?|rupaye|rupaya|rs|kiska|kiski|kiske|whose|amount|kitne|kitna)\b|रुपये|रुपए|रुपया|प्राइस|किसका|कितने|कितना|कीमत|दाम|₹)/i;
+
+export function extractPriceLookupAmount(rawTranscript: string): number | null {
+  const normalized = normalizeDigitsForPrice(rawTranscript)
+    .replace(/\bsv[-\s]?\d+\b/gi, ' ')
+    .trim();
+  if (!normalized) return null;
+
+  const hasPriceKeyword = PRICE_KEYWORD_REGEX.test(normalized);
+
+  // Look for explicit numeric values (including "50", "75", "311", "1450", "1700", "₹75", "rs.75")
+  const digitMatches = [...normalized.matchAll(/(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)/gi)];
+  const numbers = digitMatches
+    .map((m) => parseFloat(m[1]))
+    .filter((n) => !Number.isNaN(n) && n > 0);
+
+  if (numbers.length > 0) {
+    if (hasPriceKeyword) {
+      return numbers[0];
+    }
+    const largeNum = numbers.find((n) => n >= 100);
+    if (largeNum !== undefined) {
+      return largeNum;
+    }
+    return null;
+  }
+
+  // Fallback for spoken number words paired with a price keyword (e.g. "seventy five rupees kiska hai")
+  if (hasPriceKeyword) {
+    const tokens = normalized
+      .toLowerCase()
+      .replace(/[^a-z\s-]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    for (let start = 0; start < tokens.length; start += 1) {
+      for (let len = Math.min(4, tokens.length - start); len >= 1; len -= 1) {
+        const candidate = tokens.slice(start, start + len).join(' ');
+        const parsed = parseSpokenNumber(candidate);
+        if (parsed !== null && parsed > 0) {
+          return parsed;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+export function findOrdersByPrice(
+  orders: TailorOrder[],
+  amount: number
+): TailorOrder[] {
+  if (Number.isNaN(amount) || amount <= 0) return [];
+  return orders.filter(
+    (order) =>
+      order.priceInr !== undefined && Math.abs(order.priceInr - amount) < 0.01
+  );
+}
+
+export function buildPriceLookupSpokenSummary(
+  amount: number,
+  matchingOrders: TailorOrder[],
+  lang: VoiceLanguage = 'hi'
+): string {
+  if (matchingOrders.length === 0) {
+    return lang === 'en'
+      ? `No order found with price ${amount} rupees`
+      : `${amount} rupees ka koi order nahi mila`;
+  }
+
+  if (matchingOrders.length === 1) {
+    const o = matchingOrders[0];
+    return lang === 'en'
+      ? `${amount} rupees is the price for ${o.customerName}'s ${o.garmentType}`
+      : `${amount} rupees ${o.customerName} ke ${o.garmentType} ka price hai`;
+  }
+
+  if (lang === 'en') {
+    const list = matchingOrders
+      .map((o) => `${o.customerName}'s ${o.garmentType}`)
+      .join(', ');
+    return `Found ${matchingOrders.length} orders priced at ${amount} rupees: ${list}`;
+  }
+
+  const list = matchingOrders
+    .map((o) => `${o.customerName} ke ${o.garmentType}`)
+    .join(', ');
+  return `${amount} rupees ke ${matchingOrders.length} orders mile hain: ${list}`;
+}
 
 export function findOrdersByGarmentQuery(
   orders: TailorOrder[],
@@ -686,17 +795,34 @@ export function findOrdersByDeliveryDay(
 
 export function buildDeliveryDaySpokenSummary(
   deliveryDay: string,
-  matchingOrders: TailorOrder[]
+  matchingOrders: TailorOrder[],
+  lang: VoiceLanguage = 'hi'
 ): string {
   if (matchingOrders.length === 0) {
-    return `${deliveryDay} ko koi delivery order nahi mila`;
+    return lang === 'en'
+      ? `No delivery orders found for ${deliveryDay}`
+      : `${deliveryDay} ko koi delivery order nahi mila`;
   }
 
   if (matchingOrders.length === 1) {
     const o = matchingOrders[0];
+    if (lang === 'en') {
+      const pricePart =
+        o.priceInr !== undefined ? `, price ${o.priceInr} rupees` : '';
+      return `${deliveryDay} delivery is ${o.customerName}'s ${o.garmentType}${pricePart}`;
+    }
     const pricePart =
       o.priceInr !== undefined ? `, price ${o.priceInr} rupees` : '';
     return `${deliveryDay} ko ${o.customerName} ka ${o.garmentType} delivery hai${pricePart}`;
+  }
+
+  if (lang === 'en') {
+    const items = matchingOrders.map((o) => {
+      const pricePart =
+        o.priceInr !== undefined ? `, price ${o.priceInr} rupees` : '';
+      return `${o.customerName}'s ${o.garmentType}${pricePart}`;
+    });
+    return `${deliveryDay} has ${matchingOrders.length} deliveries: ${items.join('. ')}`;
   }
 
   const items = matchingOrders.map((o) => {
@@ -714,9 +840,33 @@ export function parseDashboardVoiceCommand(
   if (!cleaned) return null;
   const lower = cleaned.toLowerCase();
 
-  // 1. Explicit customer mention ("Customer B open karo", "Customer be kholo", "Customer B")
-  if (/\b(?:customer|client)\b/i.test(lower)) {
-    const navCmd = parseNavigationCommand(cleaned);
+  // 1. Flexible Day & Delivery Lookup FIRST (before checking customer names)
+  for (const { pattern, day } of WEEKDAY_ALIASES) {
+    if (pattern.test(lower)) {
+      const wantsOpen = /(?:\b(?:open|kholo|khol\s+do)\b|खोलो|ओपन)/i.test(lower);
+      return {
+        type: 'delivery_day',
+        deliveryDay: day,
+        wantsOpen,
+      };
+    }
+  }
+
+  // 2. Universal Price Lookup SECOND (before checking customer names)
+  const extractedPrice = extractPriceLookupAmount(cleaned);
+  if (extractedPrice !== null) {
+    const wantsOpen = /(?:\b(?:open|kholo|khol\s+do)\b|खोलो|ओपन)/i.test(lower);
+    return {
+      type: 'price',
+      amount: extractedPrice,
+      wantsOpen,
+    };
+  }
+
+  // 3. Explicit customer mention ("Customer B open karo", "Customer be kholo", "Customer B")
+  if (/(?:\b(?:customer|client)\b|कस्टमर)/i.test(lower)) {
+    const normalizedCustomerStr = cleaned.replace(/कस्टमर/g, 'Customer');
+    const navCmd = parseNavigationCommand(normalizedCustomerStr);
     if (navCmd?.action === 'open_customer' && navCmd.targetCustomerQuery) {
       return {
         type: 'open_customer',
@@ -724,10 +874,10 @@ export function parseDashboardVoiceCommand(
       };
     }
 
-    const customerStripped = cleaned
+    const customerStripped = normalizedCustomerStr
       .replace(/^(?:please|bhai|ji)\s+/i, '')
       .replace(
-        /\s+(?:ka|ki|ke)?\s*(?:order\s+)?(?:open\s+karo|open\s+kar\s+do|kholo|khol\s+do|dikhao|batao|open)$/i,
+        /\s+(?:ka|ki|ke|का|की|के)?\s*(?:order\s+|ऑर्डर\s+)?(?:open\s+karo|open\s+kar\s+do|kholo|khol\s+do|dikhao|batao|open|खोलो|दिखाओ|बताओ|ओपन)$/i,
         ''
       )
       .trim();
@@ -739,22 +889,10 @@ export function parseDashboardVoiceCommand(
     }
   }
 
-  // 2. Delivery day query or open ("Tuesday ko jo delivery hai uske price aur sab batao", "Tuesday delivery open karo")
-  for (const { pattern, day } of WEEKDAY_ALIASES) {
-    if (pattern.test(lower)) {
-      const wantsOpen = /\b(?:open|kholo|khol\s+do)\b/i.test(lower);
-      return {
-        type: 'delivery_day',
-        deliveryDay: day,
-        wantsOpen,
-      };
-    }
-  }
-
-  // 3. Garment / dress type open or filter ("Festive suit wala open karo", "Cotton kurta kholo", "Blouse dikhao")
+  // 4. Garment / dress type open or filter ("Festive suit wala open karo", "Cotton kurta kholo", "Blouse dikhao")
   for (const { pattern, label } of DASHBOARD_GARMENT_TERMS) {
     if (pattern.test(lower)) {
-      const wantsOpen = /\b(?:open|kholo|khol\s+do)\b/i.test(lower);
+      const wantsOpen = /(?:\b(?:open|kholo|khol\s+do)\b|खोलो|ओपन)/i.test(lower);
       return {
         type: 'garment',
         garmentQuery: label,
@@ -763,7 +901,7 @@ export function parseDashboardVoiceCommand(
     }
   }
 
-  // 4. Customer open commands without explicit "customer" word ("Meera ka order open karo", "be ka order kholo", "Meera dikhao")
+  // 5. Customer open commands without explicit "customer" word ("Meera ka order open karo", "be ka order kholo", "Meera dikhao")
   const navCmd = parseNavigationCommand(cleaned);
   if (navCmd?.action === 'navigate_dashboard') {
     return { type: 'navigate_dashboard' };

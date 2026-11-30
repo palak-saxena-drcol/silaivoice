@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildDeliveryDaySpokenSummary,
+  buildPriceLookupSpokenSummary,
   checkMeasurementAnomaly,
   doesOrderMatchSearchQuery,
+  extractPriceLookupAmount,
   findMatchingOrderByVoiceQuery,
   findOrdersByDeliveryDay,
   findOrdersByGarmentQuery,
+  findOrdersByPrice,
   formatShortFieldConfirmation,
   getAllAnomalies,
   normalizeCustomerHomophones,
@@ -617,4 +620,126 @@ test('parseDashboardVoiceCommand, findOrdersByGarmentQuery, findOrdersByDelivery
     buildDeliveryDaySpokenSummary('Monday', []),
     'Monday ko koi delivery order nahi mila'
   );
+  assert.equal(
+    buildDeliveryDaySpokenSummary('Tuesday', findOrdersByDeliveryDay(orders, 'Tuesday'), 'en'),
+    "Tuesday delivery is Customer A's Cotton Kurta, price 700 rupees"
+  );
+});
+
+test('parseDashboardVoiceCommand handles flexible weekday substrings and universal price lookup before customer names', () => {
+  // Flexible weekday substrings (including possessives & common STT variants like "tuedays")
+  for (const phrase of [
+    "tuesday's delivery",
+    'tuedays orders',
+    'tueday price batao',
+    'Customer A ka tuesday delivery',
+    'fridays order open karo',
+    'मंगलवार की डिलीवरी',
+  ]) {
+    const intent = parseDashboardVoiceCommand(phrase);
+    assert.ok(intent && intent.type === 'delivery_day', `Expected delivery_day for "${phrase}"`);
+  }
+
+  // Universal Price Lookup: small prices with keywords + numbers >= 100 without keywords
+  assert.deepEqual(parseDashboardVoiceCommand('75 rupees kiska hai'), {
+    type: 'price',
+    amount: 75,
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('50 price'), {
+    type: 'price',
+    amount: 50,
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('whose order is rs 75'), {
+    type: 'price',
+    amount: 75,
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('amount 50 open karo'), {
+    type: 'price',
+    amount: 50,
+    wantsOpen: true,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('kitne 75 rupaye'), {
+    type: 'price',
+    amount: 75,
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('311'), {
+    type: 'price',
+    amount: 311,
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('1450 wala open karo'), {
+    type: 'price',
+    amount: 1450,
+    wantsOpen: true,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('1,700'), {
+    type: 'price',
+    amount: 1700,
+    wantsOpen: false,
+  });
+  assert.deepEqual(parseDashboardVoiceCommand('Customer A ka 75 rupees wala order'), {
+    type: 'price',
+    amount: 75,
+    wantsOpen: false,
+  });
+
+  // Order IDs like "SV-101 open karo" should still route to customer/order ID lookup, not price 101
+  assert.equal(extractPriceLookupAmount('SV-101 open karo'), null);
+  assert.equal(parseDashboardVoiceCommand('SV-101 open karo')?.type, 'open_customer');
+
+  const orders: TailorOrder[] = [
+    {
+      id: 'SV-101',
+      customerName: 'Customer A',
+      garmentType: 'Cotton Kurta',
+      deliveryDay: 'Thursday',
+      priceInr: 75,
+      measurements: { length: 42 },
+      status: 'Cutting',
+      createdAt: '2026-11-28T09:30:00.000Z',
+      updatedAt: '2026-11-28T09:30:00.000Z',
+    },
+    {
+      id: 'SV-102',
+      customerName: 'Customer B',
+      garmentType: 'Festive Suit',
+      deliveryDay: 'Saturday',
+      priceInr: 1450,
+      measurements: { length: 44 },
+      status: 'Active',
+      createdAt: '2026-11-29T08:15:00.000Z',
+      updatedAt: '2026-11-29T08:15:00.000Z',
+    },
+    {
+      id: 'SV-103',
+      customerName: 'Meera',
+      garmentType: 'Blouse',
+      deliveryDay: 'Friday',
+      priceInr: 311,
+      measurements: { chest: 36 },
+      status: 'Active',
+      createdAt: '2026-11-29T09:00:00.000Z',
+      updatedAt: '2026-11-29T09:00:00.000Z',
+    },
+  ];
+
+  const matched75 = findOrdersByPrice(orders, 75);
+  assert.equal(matched75.length, 1);
+  assert.equal(matched75[0].customerName, 'Customer A');
+  assert.equal(
+    buildPriceLookupSpokenSummary(75, matched75, 'hi'),
+    '75 rupees Customer A ke Cotton Kurta ka price hai'
+  );
+  assert.equal(
+    buildPriceLookupSpokenSummary(75, matched75, 'en'),
+    "75 rupees is the price for Customer A's Cotton Kurta"
+  );
+
+  assert.equal(findOrdersByPrice(orders, 311)[0]?.customerName, 'Meera');
+  assert.equal(findOrdersByPrice(orders, 1450)[0]?.customerName, 'Customer B');
+  assert.equal(findOrdersByPrice(orders, 1700).length, 0);
 });
