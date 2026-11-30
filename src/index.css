@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #FAFAF7;
+    color: #141413;
+  }
+}
+
+@keyframes micGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.38);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgba(29, 78, 216, 0);
+  }
+}
+
+.mic-glow {
+  animation: micGlow 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mic-glow {
+    animation: none;
+  }
+}

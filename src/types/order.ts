@@ -1,0 +1,65 @@
+export type MeasurementKey =
+  | 'length'
+  | 'shoulder'
+  | 'sleeve'
+  | 'chest'
+  | 'waist'
+  | 'hip'
+  | 'neck'
+  | 'armhole'
+  | 'bottom';
+
+export type Measurements = Partial<Record<MeasurementKey, number>>;
+
+export interface MeasurementMeta {
+  key: MeasurementKey;
+  label: string;
+  hindiLabel: string;
+  unit: string;
+  minExpected: number;
+  maxExpected: number;
+  hardMax: number;
+}
+
+export interface AnomalyWarning {
+  key: MeasurementKey;
+  enteredValue: number;
+  suggestedValue: number;
+  question: string;
+}
+
+export interface TailorOrder {
+  id: string;
+  customerName: string;
+  customerPhone?: string;
+  garmentType: string;
+  fabricNote?: string;
+  neckStyle?: string;
+  deliveryDay: string;
+  stitchingNotes?: string;
+  priceInr?: number;
+  advancePaidInr?: number;
+  fabricPhotoUrl?: string;
+  fabricPhotoLabel?: string;
+  measurements: Measurements;
+  status: 'Active' | 'Cutting' | 'Ready';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AppScreen = 'home' | 'capture' | 'orders' | 'slip';
+
+export type SlipViewMode = 'customer' | 'karigar';
+
+export interface VoiceParseResult {
+  customerName?: string;
+  garmentType?: string;
+  fabricNote?: string;
+  neckStyle?: string;
+  deliveryDay?: string;
+  priceInr?: number;
+  measurementUpdates: Partial<Record<MeasurementKey, number>>;
+  changedKeys: MeasurementKey[];
+  action?: 'undo' | 'take_photo' | 'confirm';
+  unrecognizedText?: string;
+}
